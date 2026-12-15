@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="456" viewBox="0 0 1000 456" font-family="Arial, sans-serif" role="img" aria-labelledby="title description">
+  <title id="title">Один файл в двух картах знаний</title>
+  <desc id="description">В разделе проектов и в каталоге навыков видны ссылки на один рисунок. При изменении каталога исходный файл остаётся на месте.</desc>
+  <defs>
+    <pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="11" cy="11" r="1.25" fill="#cdd5e1"/></pattern>
+    <filter id="shadow" x="-15%" y="-15%" width="130%" height="145%"><feDropShadow dx="0" dy="5" stdDeviation="4" flood-color="#28365a" flood-opacity=".16"/></filter>
+    <marker id="end" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1L10 6L1 11" fill="none" stroke="#37405c" stroke-linejoin="round" stroke-linecap="round" stroke-width="2"/></marker>
+  </defs>
+  <rect width="1000" height="456" fill="#f8faff" rx="18"/>
+  <rect width="1000" height="456" fill="url(#grid)" rx="18"/>
+  <text x="500" y="52" font-size="29" font-weight="700" text-anchor="middle" fill="#192745">Две карты знаний ссылаются на один файл</text>
+  <path d="M306 251 Q336 276 367 251" stroke="#37405c" fill="none" stroke-width="3" marker-end="url(#end)" stroke-linecap="round"/>
+  <path d="M694 251 Q664 276 633 251" stroke="#37405c" fill="none" stroke-width="3" marker-end="url(#end)" stroke-linecap="round"/>
+  <g transform="translate(35 122) rotate(-2 130 105)"><rect width="260" height="210" rx="9" fill="#ffe576" filter="url(#shadow)"/><g transform="translate(21 19) scale(1)" stroke="#192745" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M2 27V5H13L17 9H29V14M2 27L6 14H32L28 27Z"/></g><text x="20" y="88" font-size="27" font-weight="700" text-anchor="start" fill="#192745">Мои проекты</text><path d="M22 110V172H40M22 131H40" fill="none" stroke="#8f721b" stroke-width="2"/><text x="50" y="139" font-size="21" font-weight="400" text-anchor="start" fill="#192745">Иллюстрации</text><text x="50" y="180" font-size="21" font-weight="700" text-anchor="start" fill="#192745">Обложка книги</text></g>
+  <g transform="translate(705 122) rotate(2 130 105)"><rect width="260" height="210" rx="9" fill="#9bedd4" filter="url(#shadow)"/><g transform="translate(21 19) scale(1)" stroke="#192745" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M16 1L20 12L31 16L20 20L16 31L12 20L1 16L12 12ZM27 1V7M24 4H30"/></g><text x="20" y="88" font-size="27" font-weight="700" text-anchor="start" fill="#192745">Что я умею</text><path d="M22 110V172H40M22 131H40" fill="none" stroke="#398671" stroke-width="2"/><text x="50" y="139" font-size="21" font-weight="400" text-anchor="start" fill="#192745">Перенос рисунка</text><text x="50" y="180" font-size="21" font-weight="700" text-anchor="start" fill="#192745">Слои сохранены</text></g>
+  <g transform="translate(375 91) rotate(0 125 138)"><rect width="250" height="276" rx="9" fill="#fff" filter="url(#shadow)"/><rect x="18" y="18" width="214" height="166" rx="6" fill="#e9e5ff"/>
+  <g stroke="#192745" stroke-width="2.5" stroke-linejoin="round"><path fill="#9bedd4" d="M47 132L125 97L203 132L125 167Z"/><path fill="#ffe576" d="M47 104L125 69L203 104L125 139Z"/><path fill="#b9dfff" d="M47 76L125 41L203 76L125 111Z"/><path d="M83 92L96 67L123 80L145 65L176 88L125 111Z" fill="#7666d6"/><ellipse cx="124" cy="61" rx="9" ry="6" fill="#ffb78d"/></g><text x="125" y="222" font-size="26" font-weight="700" text-anchor="middle" fill="#192745">Обложка.psd</text><text x="125" y="251" font-size="21" font-weight="400" text-anchor="middle" fill="#475673">Исходный файл</text></g>
+  <text x="500" y="418" font-size="22" font-weight="400" text-anchor="middle" fill="#475673">Можно менять каталоги, не копируя рисунок.</text>
+</svg>
