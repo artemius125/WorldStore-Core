@@ -58,6 +58,8 @@ class Batch(BaseModel):
 def commit(batch: Batch, user=Depends(principal)):
     if any(op.get("namespace") in auth.RESERVED or "sha256" in op for op in batch.ops):
         raise HTTPException(403, "reserved_write")
+    for op in batch.ops:
+        op.setdefault("expected", 0)
     with db.transaction(user) as conn:
         tables.validate_commit(conn, user["actor"], batch.ops)
         return core.commit(conn, user["actor"], batch.ops, key=batch.key)

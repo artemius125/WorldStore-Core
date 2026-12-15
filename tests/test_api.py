@@ -85,7 +85,7 @@ def test_http(tmp_path, monkeypatch):
         for ns in ("*", "journal"):
             assert c.post("/v3/tokens", headers=admin, json=dict(name="a", read=[ns])).status_code == 422
         grant = c.post("/v3/tokens", headers=admin, json=dict(
-            name="mcp", read=["legacy", namespace], write=[namespace])).json()
+            name="mcp", read=["legacy", "main"], write=["main"])).json()
         mcp = {"Authorization": "Bearer " + grant["token"]}
         assert c.get("/v1/describe", headers=mcp).status_code == 401
         v1 = c.post("/v1/commits", headers=admin, json={
@@ -98,8 +98,29 @@ def test_http(tmp_path, monkeypatch):
                 "ops":[dict(id=old_id, namespace=ns)]}).status_code == 403
         new_id = uuid4().hex
         assert c.post("/v3/commit", headers=mcp, json={
-            "ops":[dict(id=new_id, namespace=namespace, expected=0)]}).status_code == 200
+            "ops":[dict(id=new_id, namespace="main")]}).status_code == 200
         assert c.get("/v3/records/"+new_id, headers=admin).status_code == 200
         assert c.delete("/v3/tokens/"+grant["digest"], headers=admin).status_code == 204
 
 
+
+def test_commit_defaults_to_create_only(qa_http):
+    rid = uuid4().hex
+    record = dict(namespace="main", id=rid)
+    path = "/v3/records/" + rid
+
+    def commit(*ops):
+        return qa_http.post("/v3/commit", json={"ops": ops})
+
+    assert commit(dict(record, title="first")).status_code == 200
+    other = dict(namespace="main", id=uuid4().hex)
+    assert commit(other, dict(record, title="overwrite")).status_code == 409
+    assert qa_http.get("/v3/records/" + other["id"]).status_code == 404
+    assert commit(dict(record, op="delete")).status_code == 409
+    assert qa_http.get(path).json()["title"] == "first"
+    assert commit(dict(record, title="second", expected=1)).status_code == 200
+    assert commit(dict(record, expected=1)).status_code == 409
+    assert commit(dict(record, op="delete", expected=1)).status_code == 409
+    assert qa_http.get(path).json()["title"] == "second"
+    assert commit(dict(record, op="delete", expected=2)).status_code == 200
+    assert qa_http.get(path).json()["deleted"] is True

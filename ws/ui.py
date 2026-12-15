@@ -59,7 +59,9 @@ def feed(query: Feed, user=Depends(principal)):
         rows = conn.execute(
             "SELECT id, namespace, kind, title, "
             "left(CASE WHEN namespace='legacy' THEN coalesce(nullif(body,''), "
-            "data->>'text', data->>'value') ELSE body END, 180) AS body, "
+            "data->>'text', CASE WHEN jsonb_typeof(data->'value')='object' "
+            "THEN data->'value'->>'text' ELSE data->>'value' END) "
+            "ELSE body END, 180) AS body, "
             "CASE WHEN namespace='legacy' THEN data->>'recorded' END AS recorded, version, "
             "seq, source_id, target_id FROM ws_records WHERE "
             + " AND ".join(clauses)

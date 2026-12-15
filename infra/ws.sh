@@ -28,9 +28,18 @@ case ${1:-} in
     # Share only this disposable database's network namespace. The QA fixture
     # requires loopback and creates and drops its own databases.
     export WS_QA_ADMIN="postgresql://postgres:$WS_ADMIN_PASSWORD@127.0.0.1:5432/postgres"
+    extra=()
+    if [[ -n ${WS_QA_JOURNAL_DIR:-} ]]; then
+      for module in journal_server worldstore_bridge; do
+        file="$WS_QA_JOURNAL_DIR/$module.py"
+        [[ -f $file && $file = /* ]]
+        extra+=(-v "$file:/bridge/$module.py:ro")
+      done
+      extra+=(-e WS_QA_JOURNAL_DIR=/bridge)
+    fi
     docker run --rm --network "container:$(dc ps -q db)" --read-only \
       --tmpfs /tmp:mode=1777,size=256m --cap-drop ALL --security-opt no-new-privileges \
-      -e WS_QA_ADMIN -e WS_QA_REQUIRE_VECTOR=1 "$WS_PROJECT-api" python -m pytest -p no:cacheprovider -q "$@"
+      "${extra[@]}" -e WS_QA_ADMIN -e WS_QA_REQUIRE_VECTOR=1 "$WS_PROJECT-api" python -m pytest -p no:cacheprovider -q "$@"
     ;;
   migrate|verify)
     [[ -f $2/world.sqlite && $2 = /* ]]

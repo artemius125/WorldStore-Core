@@ -236,7 +236,9 @@ async function inspect(rid) {
   for (const ref of [record.source_id,record.target_id,record.data?.table_id])
     if (typeof ref === 'string') detail.append(button('↗ '+ref,()=>inspect(ref)));
   const links = box('stack'), history = box('stack');
-  detail.append(fold('Связи',links),fold('История версий',history),fold('Данные записи',el('pre',json(record))));
+  detail.append(fold('Связи',links),fold('История версий',history));
+  if (record.namespace !== 'legacy') detail.append(fold('Данные записи',el('pre',json(record))));
+  else detail.append(el('small','ID · '+record.id));
   if (canWrite(record.namespace) && !user.ids && !record.deleted) {
     links.append(button('＋ Связь',()=>{
       edit('Новая связь',async data=>{
@@ -262,7 +264,10 @@ async function inspect(rid) {
   async function versions(after=0) {
     const data = await api('/v3/history/'+enc(rid)+'?limit=40&after='+after);
     const items = data.items || data;
-    for (const v of items) history.append(fold('v'+v.version+' · '+(v.title || v.id),el('pre',json(v))));
+    for (const v of items) {
+      const content = v.namespace === 'legacy' ? legacyCard({...v.data,title:v.title,body:v.body,kind:v.kind}) : el('pre',json(v));
+      history.append(fold('v'+v.version+' · '+(v.title || v.id),content));
+    }
     if (items.length === 40) more(history,()=>versions(items.at(-1).seq));
   }
   run(related);
