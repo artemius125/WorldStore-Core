@@ -8,7 +8,7 @@ from ws.db import check_runtime, connect, init_sql
 
 if __name__ == "__main__":
     with connect(admin=True) as db:
-        if not db.execute("SELECT FROM pg_roles WHERE rolname='ws'").fetchone():
+        if db.execute("SELECT 1 FROM pg_roles WHERE rolname='ws'").fetchone() is None:
             db.execute(sql.SQL("CREATE ROLE ws LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD {}")
                        .format(sql.Literal(urlsplit(environ["DATABASE_URL"]).password)))
         db.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")

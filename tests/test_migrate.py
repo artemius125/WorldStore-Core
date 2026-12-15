@@ -1,6 +1,7 @@
 import os
 import sqlite3
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -45,13 +46,68 @@ def sample(tmp_path):
 
 def test_mapping(tmp_path):
     src, _ = sample(tmp_path)
-    rows = [v for _, _, v in stream(src, {"journal_data", "journal_heads"})]
+    rows = [
+        v
+        for _, _, v in stream(src, {"journal_data", "journal_heads"}, datetime.now(UTC))
+    ]
     assert [r["seq"] for r in rows] == [2, 9, 10, 11, 12]
     assert rows[1]["version"] == 2 and rows[1]["deleted"]
     assert rows[0]["metadata"]["legacy_commit"]["request_key"] == "key"
     assert rows[0]["external_ids"] == {"external_id": "ext"}
     assert rows[0]["event_at"].microsecond == 1000
     assert rows[3]["data"]["row"] == [1, "n", "test"]
+    src.close()
+
+
+def add_entry(src):
+    row = [
+        1,
+        "x",
+        "2018-02-01T01:00:00.123+03:00",
+        "",
+        "text",
+        1,
+        None,
+        None,
+        "C",
+        0,
+        0,
+        1,
+        "",
+        0,
+        "",
+    ]
+    src.execute(
+        "INSERT INTO journal_data VALUES('archive','entries','x',?)", (j.compact(row),)
+    )
+    return row
+
+
+def test_journal_times(tmp_path):
+    src, _ = sample(tmp_path)
+    row = add_entry(src)
+    imported_at = datetime(2026, 12, 15, tzinfo=UTC)
+    tables = {"journal_data", "journal_heads", "ws_reviews", "ws_private_versions"}
+    rows = list(stream(src, tables, imported_at))
+    assert rows[1][0] == datetime(2021, 1, 1, tzinfo=UTC)
+    assert {date for date, _, _ in rows[2:]} == {imported_at}
+    entry = rows[2][2]
+    assert entry["event_at"] == datetime(2018, 1, 31, 22, 0, 0, 123000, tzinfo=UTC)
+    assert entry["data"]["row"] == row
+    assert all(v["event_at"] is None for _, _, v in rows[3:])
+    _, ops = j.changes(
+        "archive", {"rev": "r", "ops": [["entries", "x", row]]}, "r", set()
+    )
+    assert ops[0]["event_at"] == entry["event_at"].isoformat()
+    assert ops[0]["data"]["row"][2] == "2018-02-01T01:00:00.123+03:00"
+    row[2] = "2018-01-31T22:00:00.123Z"
+    assert (
+        j.row_record("archive", "entries", "x", row)["event_at"]
+        == entry["event_at"].isoformat()
+    )
+    for invalid in ("2024-01-02T03:04:05", "2024-02-31T12:00:00Z", None, 123):
+        row[2] = invalid
+        assert "event_at" not in j.row_record("archive", "entries", "x", row)
     src.close()
 
 
@@ -65,6 +121,7 @@ def test_roundtrip(tmp_path, monkeypatch):
     from ws import core, db, files
 
     src, path = sample(tmp_path)
+    add_entry(src)
     monkeypatch.setenv("WS_FILES", str(tmp_path / "out"))
     with (
         psycopg.connect(
@@ -81,8 +138,16 @@ def test_roundtrip(tmp_path, monkeypatch):
         with pytest.raises(ValueError, match="CAS"), conn.transaction():
             migrate(src, conn, tmp_path)
         path.write_bytes(b"abc")
+        start = conn.execute("SELECT clock_timestamp() AS ts").fetchone()["ts"]
         report = migrate(src, conn, tmp_path)
-        assert report["versions"] == 7 and report["journal_data"] == 2
+        assert report["versions"] == 8 and report["journal_data"] == 3
+        times = conn.execute("""SELECT DISTINCT created_at FROM ws_commits
+              WHERE actor='migration.journal'""").fetchall()
+        assert len(times) == 1 and times[0]["created_at"] >= start
+        assert conn.execute("""SELECT event_at FROM ws_versions
+              WHERE namespace='journal' AND data->>'kind'='entries'""").fetchone()[
+            "event_at"
+        ] == datetime(2018, 1, 31, 22, 0, 0, 123000, tzinfo=UTC)
         assert report == migrate(src, conn, tmp_path, True)
         files.path_for(path.name).write_bytes(b"bad")
         with pytest.raises(ValueError, match="CAS"):

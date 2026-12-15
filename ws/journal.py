@@ -60,6 +60,20 @@ def row_record(area, kind, ident, row):
         {"area": area, "kind": kind, "ident": ident, "row": row},
     )
     op["external_ids"] = {"ident": ident}
+    if (
+        area == "archive"
+        and kind == "entries"
+        and isinstance(row, list)
+        and len(row) > 2
+        and isinstance(row[2], str)
+    ):
+        try:
+            event = datetime.fromisoformat(row[2])
+            if event.tzinfo is not None:
+                op["event_at"] = event.astimezone(UTC).isoformat()
+        except (ValueError, OverflowError):
+            # Keep the original value even if it cannot be projected onto UTC.
+            pass
     return op
 
 

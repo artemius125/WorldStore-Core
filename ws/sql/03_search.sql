@@ -9,16 +9,16 @@ $$;
 -- Bound index entries even when the record is a very large document.
 CREATE OR REPLACE FUNCTION ws_search_text(t text, b text, d jsonb)
 RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
- SELECT ws_search_fold(left(coalesce(t,''),4096) || ' ' || left(coalesce(b,''),65536)
+ SELECT public.ws_search_fold(left(coalesce(t,''),4096) || ' ' || left(coalesce(b,''),65536)
         || ' ' || left(coalesce(d::text,''),65536))
 $$;
 
 CREATE INDEX IF NOT EXISTS ws_search_ru ON ws_versions USING gin
- (to_tsvector('russian'::regconfig, ws_search_text(title,body,data))) WHERE NOT deleted;
+ (to_tsvector('russian'::regconfig, public.ws_search_text(title,body,data))) WHERE NOT deleted;
 CREATE INDEX IF NOT EXISTS ws_search_en ON ws_versions USING gin
- (to_tsvector('english'::regconfig, ws_search_text(title,body,data))) WHERE NOT deleted;
+ (to_tsvector('english'::regconfig, public.ws_search_text(title,body,data))) WHERE NOT deleted;
 CREATE INDEX IF NOT EXISTS ws_search_trgm ON ws_versions USING gin
- (ws_search_text(title,body,data) gin_trgm_ops) WHERE NOT deleted;
+ (public.ws_search_text(title,body,data) gin_trgm_ops) WHERE NOT deleted;
 CREATE INDEX IF NOT EXISTS ws_row_table ON ws_versions
  ((md5(data->>'table_id')), id) WHERE kind='ws.row' AND NOT deleted;
 
@@ -55,7 +55,7 @@ END $$;
 CREATE OR REPLACE FUNCTION ws_keep_table_kind() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.version > 1 AND NEW.namespace NOT IN ('legacy','journal') AND EXISTS (
-   SELECT FROM ws_versions prev WHERE prev.id=NEW.id AND prev.version=NEW.version-1
+   SELECT FROM public.ws_versions prev WHERE prev.id=NEW.id AND prev.version=NEW.version-1
      AND prev.kind IN ('ws.table','ws.row','ws.view') AND prev.kind<>NEW.kind
  ) THEN
    RAISE EXCEPTION 'reserved table record' USING ERRCODE='23514';

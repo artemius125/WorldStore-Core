@@ -111,7 +111,7 @@ def journal_ops(src, tables):
             yield op
 
 
-def stream(src, tables):
+def stream(src, tables, imported_at):
     versions = {}
 
     def version(op):
@@ -129,7 +129,6 @@ def stream(src, tables):
         }
 
     seq = 0
-    date = datetime(1970, 1, 1, tzinfo=UTC)
     for c in src.execute("SELECT * FROM commits ORDER BY seq"):
         seq = c["seq"]
         date = stamp(c["recorded"])
@@ -157,12 +156,10 @@ def stream(src, tables):
             "id collision",
         )
         seq += 1
-        data = op["data"]
-        item = data.get("item", {})
-        recorded = (
-            data.get("recorded") or item.get("updated_at") or item.get("recorded")
-        )
-        yield stamp(recorded) or date, "migration.journal", version(op)
+        require(imported_at is not None, "missing journal import timestamp")
+        if "event_at" in op:
+            op["event_at"] = stamp(op["event_at"])
+        yield imported_at, "migration.journal", version(op)
 
 
 def attachment(root, sha, size, write):
@@ -223,15 +220,22 @@ def migrate(src, conn, files, verify_only=False):
     conn.execute(
         "LOCK TABLE ws_clock,ws_commits,ws_versions IN SHARE ROW EXCLUSIVE MODE"
     )
-    if not verify_only:
+    if verify_only:
+        first = conn.execute("""SELECT c.created_at FROM ws_commits c
+            JOIN ws_versions v USING(seq)
+            WHERE v.namespace='journal' AND c.actor='migration.journal'
+            ORDER BY c.seq LIMIT 1""").fetchone()
+        imported_at = first["created_at"] if first else None
+    else:
         require(
             not conn.execute("SELECT 1 FROM ws_commits LIMIT 1").fetchone(),
             "target not empty",
         )
+        imported_at = conn.execute("SELECT clock_timestamp() AS ts").fetchone()["ts"]
         last = None
         insert = f"INSERT INTO ws_versions ({','.join(COLUMNS)}) VALUES ({','.join(['%s'] * len(COLUMNS))})"
         with conn.pipeline() as pipeline:
-            for index, (date, actor, v) in enumerate(stream(src, tables)):
+            for index, (date, actor, v) in enumerate(stream(src, tables, imported_at)):
                 if index and index % 256 == 0:
                     pipeline.sync()
                 if last != v["seq"]:
@@ -251,7 +255,7 @@ def migrate(src, conn, files, verify_only=False):
                         JOIN ws_commits USING(seq) ORDER BY seq,id COLLATE "C" """)
         cur.itersize = 128
         rows = iter(cur)
-        for date, actor, v in stream(src, tables):
+        for date, actor, v in stream(src, tables, imported_at):
             expected = fingerprint(dict(v, created_at=date, actor=actor))
             require(expected == fingerprint(next(rows, None)), "version mismatch")
             h.update(expected + b"\n")
