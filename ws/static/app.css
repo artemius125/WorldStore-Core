@@ -1,0 +1,76 @@
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:#192839;background:#f4f6f9;--line:#dce3eb;--accent:#116b61;--soft:#e1f3ee}
+body{margin:0;display:grid;grid-template-columns:212px minmax(0,1fr)}
+aside{background:#152638;color:white;display:flex;flex-direction:column;height:100dvh;position:sticky;top:0;padding:24px 14px;gap:40px}
+header,footer,.row{display:flex;gap:10px;align-items:center}
+header{font-weight:650;font-size:19px;padding:0 6px}
+svg{color:#69deba}
+small,.muted,time{color:#5c7083;font-size:13px;font-weight:400}
+aside small{color:#75d6be}
+footer{margin-top:auto;flex-wrap:wrap;font-size:13px;color:#cad5e0;overflow-wrap:anywhere}
+nav,.stack{display:grid;gap:6px;grid-template-columns:minmax(0,1fr)}
+button,input,textarea,select{font:inherit;border:1px solid var(--line);border-radius:9px;padding:9px 13px;background:white;color:inherit;min-width:0}
+button{cursor:pointer;font-weight:550;transition:background .12s}
+button:hover{background:#eff4fa}
+button:disabled{opacity:.55;cursor:wait}
+.primary{background:var(--accent);color:white;border-color:transparent}
+.primary:hover{background:#074f4b}
+aside button{background:transparent;color:#c0ccda;border:0;text-align:left}
+aside button:hover,aside button.active{background:#284156;color:white}
+nav button.active{box-shadow:inset 3px 0 #68dfbb}
+nav button:before{content:attr(data-icon);display:inline-block;width:29px;color:#83dfc6;font-size:18px}
+main{padding:26px clamp(16px,3vw,54px);max-width:1640px;width:100%;margin:auto;align-self:start;margin-top:0}
+h1,h2,h3,p{margin:0;overflow-wrap:anywhere}
+h1{font-size:27px;letter-spacing:-.7px}
+h2{font-size:22px;line-height:1.28}
+h3{font-size:16px}
+.heading,#filters{margin-bottom:20px}
+.row{flex-wrap:wrap}
+.row h1,.row h2,#q{flex:1}
+#ns{width:26%}
+#split{display:grid;grid-template-columns:minmax(255px,36%) minmax(0,1fr);gap:18px}
+#list,#detail,#special{min-width:0;overflow-wrap:anywhere}
+#list,#detail{max-height:calc(100dvh - 166px);overflow:auto;scrollbar-width:thin}
+#list button{display:block;width:100%;text-align:left;margin-bottom:6px;padding:13px 15px}
+#list button.active{border-color:#47a490;background:var(--soft)}
+#list strong,#list span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;margin-top:4px}
+.card,#detail,dialog{background:white;border:1px solid var(--line);border-radius:14px;padding:clamp(16px,2vw,32px)}
+#detail:empty{display:none}
+#detail>*+*,.card>*+*{margin-top:16px}
+.stack{gap:14px}
+label{display:grid;gap:5px;font-weight:550;min-width:0}
+label>*{font-weight:400;width:100%}
+textarea{resize:vertical;min-height:180px}
+pre,.body{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.7}
+pre{font:13px/1.6 Consolas,monospace;background:#f4f7fa;padding:14px;border-radius:10px}
+summary{cursor:pointer;color:var(--accent);font-weight:550;padding:9px 0;border-top:1px solid var(--line)}
+dialog{width:min(640px,95vw);max-height:92dvh;color:inherit}
+dialog::backdrop{background:#0d243960}
+#status,#error{background:#ffede7;color:#9e3320;border-radius:9px;padding:12px}
+#status{position:fixed;bottom:16px;right:16px;max-width:90vw}
+#error:empty{display:none}
+#auth{max-width:400px;margin:12vh auto}
+.scroll{overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:9px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{background:#eef3f6}
+.back{display:none}
+@media(max-width:850px){
+body{display:block}
+aside{position:static;height:auto;padding:12px;gap:10px}
+footer{position:absolute;top:10px;right:12px}
+#who{display:none}
+nav{display:flex;overflow:auto;scrollbar-width:thin}
+nav button{white-space:nowrap;padding:8px 11px}
+nav button:before{display:none}
+main{padding:14px}
+#split{display:block}
+#list,#detail{max-height:none}
+#split.open #list,#split:not(.open) #detail{display:none}
+.back{display:inline-block}
+#q{flex-basis:100%}
+#ns{flex:1}
+.heading,#filters{margin-bottom:12px}
+h1{font-size:22px}
+}
