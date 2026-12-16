@@ -134,6 +134,11 @@ def test_roundtrip(tmp_path, monkeypatch):
                 encoding="utf-8-sig"
             )
         )
+        conn.execute(
+            (Path(db.__file__).parent / "sql/05_sources.sql").read_text(
+                encoding="utf-8-sig"
+            )
+        )
         path.write_bytes(b"bad")
         with pytest.raises(ValueError, match="CAS"), conn.transaction():
             migrate(src, conn, tmp_path)

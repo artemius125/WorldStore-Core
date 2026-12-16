@@ -19,6 +19,7 @@ if __name__ == "__main__":
             db.execute("""
                 GRANT SELECT, INSERT ON ws_versions, ws_commits, ws_requests TO ws;
                 GRANT SELECT ON ws_records TO ws;
+                GRANT EXECUTE ON FUNCTION ws_erase_source(text) TO ws;
                 GRANT SELECT, UPDATE ON ws_clock TO ws;
                 GRANT SELECT, INSERT, UPDATE ON ws_tokens TO ws;
                 GRANT EXECUTE ON FUNCTION public.ws_text_candidates(text,text) TO ws;

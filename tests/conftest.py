@@ -53,6 +53,7 @@ def pytest_configure(config):
         conn.execute(sql.SQL("""
             GRANT SELECT, INSERT ON ws_versions, ws_commits, ws_requests TO {r};
             GRANT SELECT ON ws_records TO {r};
+            GRANT EXECUTE ON FUNCTION ws_erase_source(text) TO {r};
             GRANT SELECT, UPDATE ON ws_clock TO {r};
             GRANT SELECT, INSERT, UPDATE ON ws_tokens TO {r};
             GRANT EXECUTE ON FUNCTION public.ws_text_candidates(text,text) TO {r};

@@ -255,6 +255,10 @@ def serve(area, body, etag):
     with transaction({"actor": actor, "ids": None, "id": actor.id}) as conn:
         # Serialize snapshots and revision checks across all workers.
         conn.execute("SELECT pg_advisory_xact_lock(1465078866, 2)")
+        if conn.execute("SELECT ws_sources_enabled() AS active").fetchone()["active"]:
+            from ws.sources import sync
+            return sync(conn, actor, area, body)
+        check(area != "sources", 409)
         rows = []
         rev = "empty"
         live = set()
@@ -334,7 +338,7 @@ async def journal(area: str, request: Request):
         auth.require_owner(await auth.principal(request))
     else:
         authorize(request)
-    check(area in FIELDS or area in ("review", "derived"), 404)
+    check(area in FIELDS or area in ("review", "derived", "sources"), 404)
     body = None
     if request.method == "POST":
         buf = bytearray()
