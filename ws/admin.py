@@ -4,7 +4,7 @@ import hashlib
 import secrets
 from pathlib import Path
 import re
-import shutil
+from . import monitor
 import stat
 from threading import Lock
 from time import monotonic, process_time
@@ -127,6 +127,16 @@ def host():
         return None
 
 
+@router.get("/summary")
+def summary(request: Request):
+    if not (_browser(request) and request.client and monitor.allowed(request.client.host)):
+        return {"enabled": False}
+    memory = host()
+    if memory:
+        memory = {k: memory[k] for k in ("total", "available", "swap")}
+    return dict(enabled=True, host=memory, product=monitor.product(), **monitor.volume())
+
+
 @router.get("/status")
 def status(user=Depends(diagnostics)):
     before = monotonic()
@@ -142,14 +152,8 @@ def status(user=Depends(diagnostics)):
     except psycopg.Error:
         row = dict(seq=None, rls=None, db_bytes=None, connections=None)
     db_ms = round((monotonic() - before) * 1000)
-    path = files.root()
-    try:
-        volume = shutil.disk_usage(path if path.exists() else path.parent)
-    except OSError:
-        volume = None
     return dict(**row, **recent(), db_ms=db_ms, rss_bytes=rss(), host=host(),
-                disk_free=volume.free if volume else None,
-                disk_total=volume.total if volume else None,
+                **monitor.volume(), product=monitor.product(), events=monitor.recent_events(),
                 uptime_s=round(monotonic() - started, 3), cpu_s=process_time())
 
 

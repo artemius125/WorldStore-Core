@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ws import auth, core, db, files, journal, legacy, search, tables, timeline, ui, vault
 from ws.auth import principal
-from ws import admin
+from ws import admin, monitor
 
 
 @asynccontextmanager
@@ -19,6 +19,7 @@ async def lifespan(app):
     if os.getenv("WS_INIT_SQL", "1") == "1":
         await run_in_threadpool(db.init_sql)
     await run_in_threadpool(db.check_runtime)
+    await run_in_threadpool(monitor.record, "start")
     yield
 
 
@@ -37,6 +38,20 @@ async def privacy(request: Request, call_next):
         path = request.scope["path"]
         if path.startswith(("/v1/", "/v3/", "/private/")) and not path.startswith("/v3/admin/"):
             admin.observe((monotonic() - begin) * 1000, code)
+        duration = (monotonic() - begin) * 1000
+        kind = None
+        if code >= 500:
+            kind = "health" if path == "/health" else "failure"
+        elif code in (401, 403):
+            kind = "denied"
+        elif path == "/v3/admin/session" and code == 204:
+            kind = "login" if request.method == "POST" else "logout"
+        elif path == "/v3/admin/storage" and code == 200:
+            kind = "inventory"
+        elif duration >= 1000:
+            kind = "slow"
+        if kind:
+            await run_in_threadpool(monitor.record, kind, code, duration)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
