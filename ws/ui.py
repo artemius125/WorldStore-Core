@@ -55,17 +55,32 @@ def feed(query: Feed, user=Depends(principal)):
     if query.related:
         clauses.append("(source_id = %s OR target_id = %s)")
         args.extend([query.related, query.related])
+    # Read a small slice in index order, then sort the complete boundary
+    # commit by ascending id. Fall back if history or filtering thins it out.
+    initial = not args and query.offset == 0
     with transaction(user) as conn:
-        rows = conn.execute(
+        select = (
             "SELECT id, namespace, kind, title, "
             "left(CASE WHEN namespace='legacy' THEN coalesce(nullif(body,''), "
             "data->>'text', CASE WHEN jsonb_typeof(data->'value')='object' "
             "THEN data->'value'->>'text' ELSE data->>'value' END) "
             "ELSE body END, 180) AS body, "
             "CASE WHEN namespace='legacy' THEN data->>'recorded' END AS recorded, version, "
-            "seq, source_id, target_id FROM ws_records WHERE "
-            + " AND ".join(clauses)
-            + " ORDER BY seq DESC, id LIMIT 40 OFFSET %s",
-            [*args, query.offset],
-        ).fetchall()
+            "seq, source_id, target_id FROM "
+        )
+
+        def page(source):
+            return conn.execute(
+                select + source + " WHERE " + " AND ".join(clauses)
+                + " ORDER BY seq DESC, id LIMIT 40 OFFSET %s",
+                [*args, query.offset],
+            ).fetchall()
+
+        if initial:
+            clauses.append("seq=ws_head_at(id,namespace,9223372036854775807)")
+            rows = page("(SELECT * FROM ws_versions ORDER BY seq DESC "
+                        "FETCH FIRST 64 ROWS WITH TIES) recent")
+            clauses.pop()
+        if not initial or len(rows) < 40:
+            rows = page("ws_records")
     return {"items": rows}

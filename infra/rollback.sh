@@ -37,5 +37,6 @@ dc up -d --wait db
 export WS_ADMIN_DATABASE_URL="postgresql://postgres:$WS_ADMIN_PASSWORD@db:5432/ws"
 dc run -T --rm --no-deps -e WS_ADMIN_DATABASE_URL -e WS_ROLE_ONLY=1 api python -m infra.init
 dc exec -T db pg_restore --single-transaction --exit-on-error -U postgres -d ws < "$tmp/db.dump"
+dc run -T --rm --no-deps -e WS_ADMIN_DATABASE_URL api python -m infra.verify_files
 dc run -T --rm --no-deps api python -c 'from ws.db import check_runtime; check_runtime()'
 dc up -d --wait api

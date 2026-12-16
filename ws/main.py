@@ -1,5 +1,6 @@
 """WorldStore HTTP entrypoint."""
 import os
+from time import monotonic
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -10,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ws import auth, core, db, files, journal, legacy, search, tables, timeline, ui, vault
 from ws.auth import principal
+from ws import admin
 
 
 @asynccontextmanager
@@ -26,7 +28,15 @@ app = FastAPI(title="WorldStore", version="3", lifespan=lifespan,
 
 @app.middleware("http")
 async def privacy(request: Request, call_next):
-    response = await call_next(request)
+    begin = monotonic()
+    code = 500
+    try:
+        response = await call_next(request)
+        code = response.status_code
+    finally:
+        path = request.scope["path"]
+        if path.startswith(("/v1/", "/v3/", "/private/")) and not path.startswith("/v3/admin/"):
+            admin.observe((monotonic() - begin) * 1000, code)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
@@ -101,6 +111,6 @@ def records(namespace: str | None = None, kind: str | None = None, at: int | Non
                                      kind=kind, at=at, limit=limit, after=after)}
 
 
-for module in (auth, files, legacy, journal, tables, search, timeline, ui, vault):
+for module in (auth, files, legacy, journal, tables, search, timeline, ui, vault, admin):
     app.include_router(module.router)
 

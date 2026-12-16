@@ -221,7 +221,7 @@ async function inspect(rid) {
   if (record.kind === 'note' && !record.deleted && !record.sha256 && canWrite(record.namespace))
     actions.append(button('Изменить',()=>compose('note',record)));
   if (record.sha256) actions.append(button('Скачать',async()=>{
-    const blob = await api('/v3/files/'+enc(rid),{binary:true});
+    const blob = await api('/v3/files/'+enc(rid)+'?at='+record.seq,{binary:true});
     const a = el('a');
     a.href = URL.createObjectURL(blob);
     a.download = record.title || rid;
@@ -365,16 +365,114 @@ function journalLogin() {
   };
   special.append(form);
 }
+function sizeText(bytes) {
+  if (bytes == null) return 'Нет данных';
+  const units = ['Б','КиБ','МиБ','ГиБ','ТиБ'];
+  let i = 0;
+  while (bytes >= 1024 && i < units.length-1) { bytes /= 1024; i++; }
+  return bytes.toLocaleString('ru',{maximumFractionDigits:1})+' '+units[i];
+}
+async function dashboard(gen) {
+  const signal = controller.signal;
+  const summary = el('p','Проверяем соединение…','diagnosis');
+  summary.setAttribute('role','status');
+  const cards = box('metrics'), reportBox = box('stack');
+  const scan = button('Посчитать вложения',async()=>{
+    scan.disabled = true;
+    reportBox.replaceChildren(el('small','Считаем файлы и ссылки из всех версий…'));
+    try {
+      const s = await api('/v3/admin/storage');
+      if (gen !== epoch) return;
+      reportBox.replaceChildren(
+        box('metrics',metric('Текущие версии',sizeText(s.current_bytes)),
+          metric('Только в истории',sizeText(s.history_bytes)),
+          metric('Без видимых ссылок',sizeText(s.unlinked_bytes))),
+        el('p','Файлов на диске — '+s.files+'. Отсутствует — '+s.missing+'.',s.missing?'warning':'muted'));
+      if (s.missing) reportBox.append(el('p','Проверьте доступность хранилища и целостность вложений.'));
+    } catch (e) {
+      if (gen === epoch) reportBox.replaceChildren(el('p',e.status===409 ?
+        'Подсчёт уже идёт. Повторите позже.' : 'Не удалось завершить подсчёт. Повторите при меньшей нагрузке.','warning'));
+    } finally { scan.disabled = false; }
+  });
+  const storage = box('card',box('row',el('h2','Вложения'),scan),
+    el('p','Каждый файл учитывается один раз. Во время загрузки файл может временно остаться без ссылки. Подсчёт не изменяет данные и не проверяет содержимое.','muted'),reportBox);
+  const note = el('small','Обновление каждые 15 секунд в течение 10 минут, пока вкладка видна.');
+  const panel = box('stack',summary,cards,note,storage);
+  special.replaceChildren(panel);
+  function metric(label,value,detail) {
+    const node = box('metric',el('small',label),el('strong',value));
+    if (detail) node.append(el('small',detail));
+    return node;
+  }
+  let previous, timer;
+  const end = Date.now()+600000;
+  signal.addEventListener('abort',()=>clearTimeout(timer),{once:true});
+  async function update() {
+    if (gen !== epoch) return;
+    if (Date.now() >= end) {
+      note.textContent = 'Автообновление остановлено. Нажмите ↻ для нового замера.';
+      return;
+    }
+    try {
+      if (document.hidden) return;
+      const d = await api('/v3/admin/status');
+      if (gen !== epoch) return;
+      const h = d.host, old = previous?.host;
+      const cpu = h && old && h.ticks > old.ticks && h.idle >= old.idle ?
+        Math.round(100*(1-(h.idle-old.idle)/(h.ticks-old.ticks)))+' %' : h ? 'Идёт замер' : 'Нет данных';
+      const elapsed = d.uptime_s - previous?.uptime_s;
+      const appCPU = elapsed > 0 && d.cpu_s >= previous.cpu_s ?
+        ((d.cpu_s-previous.cpu_s)*100/elapsed).toFixed(1)+' % ядра' : 'Идёт замер';
+      previous = d;
+      const issues = [];
+      if (d.rls == null) issues.push('База не ответила. Проверьте PostgreSQL.');
+      else if (!d.rls) issues.push('Проверьте ограничения доступа к строкам базы.');
+      if (d.disk_free == null) issues.push('Диск вложений недоступен.');
+      else if (d.disk_free < d.disk_total*.1) issues.push('На диске вложений осталось меньше 10%.');
+      if (h && h.available < h.total*.1) issues.push('Доступно меньше 10% памяти сервера.');
+      if (d.errors) issues.push('Есть ошибки сервера. Проверьте журнал API.');
+      summary.classList.toggle('warning',!!issues.length);
+      summary.textContent = new Date().toLocaleTimeString('ru')+' · '+(issues.join(' ') || 'API и база отвечают. Ограничения доступа активны.');
+      const disk = metric('Свободно на диске вложений',sizeText(d.disk_free),'из '+sizeText(d.disk_total));
+      if (d.disk_total) {
+        const bar = el('progress');
+        bar.max = d.disk_total;
+        bar.value = d.disk_free;
+        bar.setAttribute('aria-label','Свободное место');
+        disk.append(bar);
+      }
+      cards.replaceChildren(disk,
+        metric('Доступно памяти на сервере',sizeText(h?.available),h?'из '+sizeText(h.total)+' · подкачка '+sizeText(h.swap):'Нужен Linux'),
+        metric('Процессор всего сервера',cpu,'Процесс API · '+appCPU),
+        metric('Память процесса API',sizeText(d.rss_bytes),'Без PostgreSQL · '+Math.floor(d.uptime_s/3600)+' ч '+Math.floor(d.uptime_s/60)%60+' мин работы'),
+        metric('Размер базы',sizeText(d.db_bytes),d.seq!=null?'Снимок № '+d.seq+' · подключений '+d.connections:''),
+        metric('Отклик базы',d.rls==null?'Нет связи':d.db_ms+' мс','Включает подключение и запрос состояния'),
+        metric('95% ответов API в пределах',d.p95_ms==null?'Нет данных':d.p95_ms+' мс','До начала ответа · запросов '+d.requests),
+        metric('Ошибки сервера',String(d.errors),'HTTP 5xx · последние '+d.requests+' запросов'));
+    } catch (e) {
+      if (gen !== epoch) return;
+      summary.classList.add('warning');
+      summary.textContent = e.status===404 ? 'Обновите сервер для просмотра состояния.' : 'Состояние недоступно. Проверьте подключение и права.';
+      cards.replaceChildren();
+      previous = null;
+      if ([401,403,404].includes(e.status)) { panel.removeChild(storage); note.textContent=''; return; }
+    } finally {
+      if (gen === epoch && storage.isConnected) timer = setTimeout(update,15000);
+    }
+  }
+  await update();
+}
 async function navigate(next, focus) {
   clear();
   page = next;
   const gen = epoch;
-  const normal = !['journal','vault'].includes(page);
+  const normal = !['journal','vault','admin'].includes(page);
   const kind = ['feed','archive'].includes(page) ? undefined : page;
   $('ns').hidden = page === 'archive';
   for (const b of pages) {
     b.hidden = !!user.legacy && !['feed','journal','vault'].includes(b.dataset.page);
     if (b.dataset.page === 'archive') b.hidden = !user.owner && !user.read.includes('legacy');
+    if (b.dataset.page === 'admin') b.hidden = !user.owner;
     b.classList.toggle('active',b.dataset.page === page);
     if (b.dataset.page === page) $('title').textContent = user.legacy && normal ? 'Архив v1' : b.textContent;
   }
@@ -383,6 +481,10 @@ async function navigate(next, focus) {
   $('create').hidden = !normal || page === 'archive' || !user.write.length || user.ids != null;
   $('create').textContent = '＋ '+kinds[kind || 'note'];
   $('create').onclick = () => compose(kind || 'note');
+  if (page === 'admin') {
+    if (user.owner) return dashboard(gen);
+    return;
+  }
   if (page === 'vault') {
     if (!window.mountSecrets) throw Error('Модуль сейфа не установлен.');
     return window.mountSecrets(special,api);
@@ -430,7 +532,7 @@ async function connect() {
   return navigate('feed');
 }
 pages.forEach((b,i)=>{
-  b.dataset.icon = ['☷','▤','▦','▱','▥','◷','◇'][i];
+  b.dataset.icon = ['☷','▤','▦','▱','▥','◷','◇','◉'][i];
   b.onclick = ()=>{ if (user) { $('q').value=''; run(()=>navigate(b.dataset.page)); } };
 });
 $('filters').onsubmit = e=>{ e.preventDefault(); run(()=>navigate(page)); };
@@ -448,7 +550,7 @@ function reset() {
   $('who').textContent=$('q').value=$('ns').value='';
   $('spaces').replaceChildren();
   $('workspace').hidden = $('logout').hidden = true;
-  for (const b of pages) { b.hidden=false; b.classList.remove('active'); }
+  for (const b of pages) { b.hidden=b.dataset.page==='admin'; b.classList.remove('active'); }
   $('login').hidden = local;
 }
 $('logout').onclick = ()=>{

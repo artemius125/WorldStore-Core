@@ -97,46 +97,69 @@ def store_embedding(item: Embedding, user: Annotated[dict, Depends(principal)]):
     return {"id": item.id, "version": item.version, "model": item.model}
 
 
+def _has_candidates(conn):
+    # Restoring a pre-upgrade dump can temporarily leave the old schema in place.
+    return conn.execute("""
+        SELECT has_function_privilege(
+            to_regprocedure('public.ws_text_candidates(text,text)'), 'EXECUTE') AS ok
+    """).fetchone()["ok"]
+
+
 def search(conn, req: Search):
     params = req.model_dump()
     where = [
         "NOT v.deleted",
         "ws_can_read(v.namespace)",
         "ws_can_id(v.id)",
-        "ws_can_reference(v.source_id)",
-        "ws_can_reference(v.target_id)",
+        "(v.source_id IS NULL OR ws_can_reference(v.source_id))",
+        "(v.target_id IS NULL OR ws_can_reference(v.target_id))",
     ]
     if req.namespace:
         where.append("v.namespace=%(namespace)s")
     if req.kind:
         where.append("v.kind=%(kind)s")
     matches, scores = [], []
-    join = ""
+    indexed = False
+    source = "ws_records v"
     doc = "ws_search_text(v.title,v.body,v.data)"
+    similarity = f"word_similarity(ws_search_fold(%(q)s),{doc})"
     if req.q and req.q.strip():
+        indexed = req.vector is None and _has_candidates(conn)
         if req.mode != "trigram":
             for lang in ("russian", "english"):
                 tsv = f"to_tsvector('{lang}'::regconfig,{doc})"
                 query = (
                     f"websearch_to_tsquery('{lang}'::regconfig,ws_search_fold(%(q)s))"
                 )
-                matches.append(f"{tsv} @@ {query}")
+                if not indexed:
+                    matches.append(f"{tsv} @@ {query}")
                 scores.append(f"ts_rank_cd({tsv},{query},32)")
         if req.mode != "fts":
-            matches.append(f"ws_search_fold(%(q)s) <%% {doc}")
-            scores.append(f"word_similarity(ws_search_fold(%(q)s),{doc})")
+            if not indexed:
+                matches.append(f"ws_search_fold(%(q)s) <%% {doc}")
+            scores.append(similarity)
+        if indexed:
+            source = """public.ws_text_candidates(%(q)s,%(mode)s) hit
+                JOIN ws_records v ON v.id=hit.rid AND v.version=hit.rev"""
     if req.vector is not None:
         _check_extension(conn)
         params.update(vector=str(req.vector), dims=len(req.vector))
-        join = """LEFT JOIN ws_embeddings e ON e.id=v.id AND e.version=v.version
+        source += """ LEFT JOIN ws_embeddings e ON e.id=v.id AND e.version=v.version
                   AND e.model=%(model)s AND vector_dims(e.embedding)=%(dims)s"""
         matches.append("e.id IS NOT NULL")
         scores.append("1 - (e.embedding <=> %(vector)s::vector)")
+    if matches:
+        where.append("(" + " OR ".join(matches) + ")")
+    score = f"greatest({','.join(scores)})"
+    if indexed and req.mode == "hybrid":
+        # With normalization 32, neither ts_rank_cd can exceed 1. An exact
+        # word match already has the maximum score in a text-only search.
+        score = f"CASE WHEN {similarity} = 1 THEN 1::real ELSE {score} END"
     return conn.execute(
         f"""
-        SELECT v.id,v.version,v.namespace,v.kind,v.title,greatest({",".join(scores)}) AS score
-        FROM ws_records v {join}
-        WHERE {" AND ".join(where)} AND ({" OR ".join(matches)})
+        SELECT v.id,v.version,v.namespace,v.kind,v.title,{score} AS score
+        FROM {source}
+        WHERE {" AND ".join(where)}
         ORDER BY score DESC, v.id LIMIT %(limit)s OFFSET %(offset)s
     """,
         params,

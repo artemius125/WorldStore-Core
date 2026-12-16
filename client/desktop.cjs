@@ -14,7 +14,7 @@ const assets = new Map([
   ['/ui/app.css','../ws/static/app.css'], ['/ui/secrets.js','vault/secrets.js']
 ]);
 const allowed = {
-  GET: /^\/(?:v3\/(?:me|(?:records|history|files)\/.+)|v1\/(?:describe|records)|private\/journal\/(?:review|derived))$/,
+  GET: /^\/(?:v3\/(?:me|admin\/(?:status|storage)|(?:records|history|files)\/.+)|v1\/(?:describe|records)|private\/journal\/(?:review|derived))$/,
   PUT: /^\/v3\/files\/[^/]+$/,
   POST: /^\/(?:v3\/(?:commit|ui\/feed|search|tables(?:\/[^/]+\/(?:query|rows))?)|v1\/commits|private\/journal\/derived)$/
 };

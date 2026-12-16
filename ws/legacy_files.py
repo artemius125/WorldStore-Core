@@ -130,14 +130,13 @@ def attachment(view, key, at=None, *, verify=True):
     if verify:
         path = files.path_for(sha)
         check(path.is_file() and path.stat().st_size == row["file_size"], 500, "corrupt_blob")
-        with path.open("rb") as stream:
-            check(hashlib.file_digest(stream, "sha256").hexdigest() == sha, 500, "corrupt_blob")
+        check(files.matches(path, sha), 500, "corrupt_blob")
     return row, sha
 
 
 def download(view, key, at=None):
     row, sha = attachment(view, key, at)
-    response = files.download(sha)
+    response = files.verified_response(sha)
     response.headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + quote(
         row["file_name"], safe=""
     )

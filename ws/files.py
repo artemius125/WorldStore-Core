@@ -27,6 +27,11 @@ def path_for(sha256: str) -> Path:
     return root() / sha256[:2] / sha256
 
 
+def matches(path: Path, sha256: str) -> bool:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest() == sha256
+
+
 def store(chunks: Iterable[bytes]) -> str:
     directory = root()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -49,7 +54,7 @@ def store(chunks: Iterable[bytes]) -> str:
         try:
             os.link(temp.name, target)
         except FileExistsError:
-            if target.stat().st_size != size:
+            if target.stat().st_size != size or not matches(target, digest.hexdigest()):
                 raise HTTPException(500, "corrupt_blob")
         if os.name == "posix":
             for folder in (target.parent, directory):
@@ -67,6 +72,13 @@ def download(sha256: str):
     path = path_for(sha256)
     if not path.is_file():
         raise HTTPException(404, "file_missing")
+    if not matches(path, sha256):
+        raise HTTPException(500, "corrupt_blob")
+    return verified_response(sha256)
+
+
+def verified_response(sha256: str):
+    path = path_for(sha256)
     return FileResponse(path, filename=sha256, media_type="application/octet-stream",
                         headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
 

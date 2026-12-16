@@ -183,6 +183,32 @@ def test_version_search(db):
     assert not search.search(conn, search.Search(q="running"))
 
 
+def test_search_candidates(db):
+    conn, ns, user = db
+    actor = user["actor"]
+    target, link, gone, stale = [ns + key for key in ("target", "link", "gone", "stale")]
+    ops = [dict(id=key, namespace=ns, title="quartzforest") for key in
+           (target, link, gone, stale, ns)]
+    ops[1]["target_id"] = target
+    core.commit(conn, actor, ops)
+    core.commit(conn, actor, [dict(id=gone, namespace=ns, op="delete"),
+                              dict(id=stale, namespace=ns, title="replaced")])
+    for mode in ("fts", "trigram", "hybrid"):
+        req = search.Search(q="quartzforest", mode=mode)
+        full = search.search(conn, req)
+        assert [x["id"] for x in full] == sorted([target, link, ns])
+        assert search.search(conn, search.Search(q=req.q, mode=mode, offset=1, limit=1)) == full[1:2]
+        assert not search.search(conn, search.Search(q=req.q, mode=mode, kind="absent"))
+    core.bind(conn, core.Actor("limited", (ns,), (), (ns, link, gone, stale)))
+    for mode in ("fts", "trigram", "hybrid"):
+        rows = conn.execute("SELECT * FROM ws_text_candidates(%s,%s)",
+                            ("quartzforest", mode)).fetchall()
+        assert rows == [{"rid": ns, "rev": 1}]
+        assert [x["id"] for x in search.search(conn, search.Search(q="quartzforest", mode=mode))] == [ns]
+    core.bind(conn, core.Actor("other", ("another",), ()))
+    assert not conn.execute("SELECT * FROM ws_text_candidates('quartzforest','hybrid')").fetchall()
+
+
 def test_hidden_reference(db):
     conn, ns, user = db
     actor = user["actor"]

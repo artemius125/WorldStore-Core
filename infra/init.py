@@ -21,6 +21,7 @@ if __name__ == "__main__":
                 GRANT SELECT ON ws_records TO ws;
                 GRANT SELECT, UPDATE ON ws_clock TO ws;
                 GRANT SELECT, INSERT, UPDATE ON ws_tokens TO ws;
+                GRANT EXECUTE ON FUNCTION public.ws_text_candidates(text,text) TO ws;
             """)
             if db.execute("SELECT to_regclass('ws_embeddings') AS t").fetchone()["t"]:
                 db.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ws_embeddings TO ws")

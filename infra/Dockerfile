@@ -6,7 +6,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY ws ws
 COPY client/vault client/vault
-COPY infra/init.py infra/audit.py infra/
+COPY infra/init.py infra/audit.py infra/verify_files.py infra/
 RUN chmod -R a+rX /app
 USER 1000:1000
 CMD ["uvicorn","ws.main:app","--host","0.0.0.0","--port","8743","--ssl-certfile","/private/server.crt","--ssl-keyfile","/private/tls.key","--no-access-log","--no-proxy-headers"]

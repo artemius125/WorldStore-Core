@@ -9,9 +9,10 @@ services:
       - ${WS_STATE_DIR:?}/pg:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d ws"]
-      interval: 3s
+      start_period: 30s
+      interval: 30s
       timeout: 3s
-      retries: 30
+      retries: 3
     networks: [backend]
   api:
     build:
@@ -43,9 +44,10 @@ services:
       - "${WORLDSTORE_BIND:-127.0.0.1}:${WS_PORT:-18743}:8743"
     healthcheck:
       test: ["CMD","python","-c","import ssl,urllib.request as u; u.urlopen('https://127.0.0.1:8743/health',context=ssl.create_default_context(cafile='/private/server.crt'),timeout=4).read()"]
-      interval: 10s
+      start_period: 30s
+      interval: 30s
       timeout: 6s
-      retries: 6
+      retries: 3
     networks: [backend, frontend]
 networks:
   backend:

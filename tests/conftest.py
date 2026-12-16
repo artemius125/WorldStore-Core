@@ -55,6 +55,7 @@ def pytest_configure(config):
             GRANT SELECT ON ws_records TO {r};
             GRANT SELECT, UPDATE ON ws_clock TO {r};
             GRANT SELECT, INSERT, UPDATE ON ws_tokens TO {r};
+            GRANT EXECUTE ON FUNCTION public.ws_text_candidates(text,text) TO {r};
         """).format(r=role))
         if conn.execute("SELECT to_regclass('ws_embeddings') AS t").fetchone()["t"]:
             conn.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ws_embeddings TO {}")
@@ -64,6 +65,25 @@ def pytest_configure(config):
     db.check_runtime()
     env.setenv("WS_TABLES_TEST_DSN", os.environ["DATABASE_URL"])
     env.setenv("WS_LEGACY_TEST_URL", os.environ["DATABASE_URL"])
+
+
+@pytest.fixture
+def empty_qa_db(monkeypatch, tmp_path):
+    dsn = os.getenv("WS_QA_ADMIN")
+    if not dsn:
+        pytest.skip("set WS_QA_ADMIN for an additional disposable database")
+
+    with psycopg.connect(dsn, autocommit=True, hostaddr="127.0.0.1") as admin:
+        with _database(admin, dsn) as url:
+            monkeypatch.setenv("WS_ADMIN_DATABASE_URL", url)
+            monkeypatch.setenv("WS_FILES", str(tmp_path))
+            yield
+
+
+@pytest.fixture
+def restore_db(empty_qa_db):
+    from ws import db
+    db.init_sql()
 
 
 @pytest.fixture(scope="module")
