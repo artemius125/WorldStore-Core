@@ -93,6 +93,19 @@ function showPanel(active) {
   $('token').value = key = '';
   if (active) return dashboard(epoch,guest);
 }
+const notices = {
+  api_down:'API остановлен',api_unhealthy:'Сбой проверки API',health_failed:'Нет ответа HTTPS',
+  db_down:'База недоступна',disk_low:'Осталось до 20% диска',disk_elevated:'Мало места',
+  disk_critical:'Диск почти заполнен',disk_unknown:'Не удалось измерить диск',
+  metrics_stale:'Замеры устарели',cert_expiring:'Сертификат скоро истечёт',cert_invalid:'Ошибка сертификата',
+  maintenance:'Обслуживание',integrity_failed:'Нарушена целостность',integrity_stale:'Проверьте сканирование',
+  growth_stale:'Статистика роста устарела',growth_fast:'Диск может заполниться в течение месяца',
+  restart_failed:'Не удалось перезапустить API',restart_limited:'Лимит перезапусков',
+  notify_failed:'Ошибка уведомления',state_invalid:'Повреждён отчёт наблюдателя',
+  restart_attempt:'Попытка перезапуска',restart_done:'API перезапущен',notified:'Уведомление отправлено',
+  recovered:'Уведомление о восстановлении отправлено'
+};
+const notice = k => k.startsWith('cleared_') ? 'Устранено · '+notice(k.slice(8)) : notices[k] || k;
 if (standalone) {
   const endpoint = '/v3/admin/session';
   const resume = async () => {
@@ -423,6 +436,41 @@ function sizeText(bytes) {
   while (bytes >= 1024 && i < units.length-1) { bytes /= 1024; i++; }
   return bytes.toLocaleString('ru',{maximumFractionDigits:1})+' '+units[i];
 }
+function maintenance(d,metric,issues,history) {
+  const {watchdog:w,integrity:i,growth:g} = d;
+  const date = t => t ? new Date(t*1000).toLocaleString('ru') : 'Нет данных';
+  const delta = n => n == null ? 'Нет данных' : (n<0?'−':n>0?'+':'')+sizeText(Math.abs(n));
+  if (!w || w.stale) issues.push('Нет свежего отчёта наблюдателя.');
+  else for (const k of w.issues) issues.push(notice(k)+'.');
+  if (!i || i.stale) issues.push('Нет свежей проверки целостности.');
+  const failed = i && (i.last_failed || i.missing || i.corrupt || i.errors);
+  if (failed && !w?.issues.includes('integrity_failed')) issues.push('Проверьте целостность данных.');
+  if (!g || g.stale) issues.push('Нет свежей статистики роста.');
+  const rows = history.querySelector('tbody');
+  rows.replaceChildren();
+  for (const r of [...(g?.history||[])].reverse()) {
+    const row = rows.insertRow();
+    for (const value of [date(r.timestamp),sizeText(r.pg),sizeText(r.data),sizeText(r.free),sizeText(r.ram),r.cpu+' %'])
+      row.append(el('td',value));
+  }
+  history.hidden = !rows.rows.length;
+  const block = box('stack',el('h2','Здоровье хранилища'),box('metrics',
+    metric('Наблюдатель',!w||w.stale?'Нет связи':({ok:'В норме',warning:'Внимание',critical:'Сбой'})[w.state],
+      date(w?.timestamp)+' · Перезапусков за 30 дней — '+(w?.restarts_30d??'—')),
+    metric('Сертификат HTTPS',w?.cert_days==null?'Нет данных':w.cert_days+' дн.'),
+    metric('Целостность',!i||i.stale?'Нет данных':failed?'Есть ошибки':i.complete?'Проверено':'Идёт проверка',
+      'Последний полный обход · '+date(i?.last_complete))));
+  if (i) block.append(box('metrics',
+    metric('Проверено файлов',i.checked+' из '+i.total,'Отсутствуют — '+i.missing+' · Повреждены — '+i.corrupt+' · Ошибок — '+i.errors),
+    metric('Текущие вложения',sizeText(i.current_bytes),'Только в истории · '+sizeText(i.history_bytes)),
+    metric('Без ссылок',sizeText(i.unlinked_bytes),i.complete?'По последней проверке':'Предварительные данные')));
+  block.append(el('h2','Рост хранилища'),box('metrics',
+    metric('С предыдущего дня',delta(g?.daily),'База и данные API'),
+    metric('За 30 дней',delta(g?.monthly),'База и данные API'),
+    metric('До заполнения раздела',g?.stale || g?.days_left==null?'Нет прогноза':g.days_left+' дн.',
+      'По свободному месту всего раздела · от 7 дней наблюдений')));
+  return block;
+}
 async function dashboard(gen,guest=false) {
   const signal = controller.signal;
   const summary = el('p','Проверяем соединение…','diagnosis');
@@ -449,7 +497,13 @@ async function dashboard(gen,guest=false) {
     el('p','Каждый файл учитывается один раз. Во время загрузки файл может временно остаться без ссылки. Подсчёт не изменяет данные и не проверяет содержимое.','muted'),reportBox);
   const note = el('small','Замер ресурсов каждую минуту, размера данных каждые 15 минут. Пик памяти за последние 24 часа.');
   const panel = box('stack',summary,cards,note);
-  if (!guest) panel.append(storage,events);
+  const history = el('details',null,'card');
+  history.hidden = true;
+  const daily = el('table'), columns = daily.createTHead().insertRow();
+  for (const t of ['Замер','PostgreSQL','Данные API','Свободно','Память','CPU']) columns.append(el('th',t));
+  daily.createTBody();
+  history.append(el('summary','Последний замер за каждый день · до 30 дней назад'),box('scroll event-list',daily));
+  if (!guest) panel.append(history,storage,events);
   special.replaceChildren(panel);
   function metric(label,value,detail) {
     const node = box('metric',el('small',label),el('strong',value));
@@ -482,6 +536,7 @@ async function dashboard(gen,guest=false) {
       if (d.disk_free == null) issues.push('Диск недоступен.');
       else if (d.disk_free < d.disk_total*.1) issues.push('Свободно меньше 10% диска.');
       if (h && h.available < h.total*.1) issues.push('Доступно меньше 10% памяти сервера.');
+      const health = guest ? null : maintenance(d,metric,issues,history);
       summary.classList.toggle('warning',!!issues.length);
       summary.textContent = (issues.join(' ') || 'API и PostgreSQL работают штатно.') +
         (p ? ' · Проверено в '+clock(p.timestamp) : '');
@@ -509,21 +564,25 @@ async function dashboard(gen,guest=false) {
         metric('Оперативная память',sizeText(h?.available)+' доступно',h?'Всего '+sizeText(h.total)+' · подкачка '+sizeText(h.swap):''),
         disk,metric('Процессор',p ? percent(p.host_cpu) : 'Нет данных','Все процессы сервера')));
       if (!guest) {
+        cards.prepend(health);
         cards.append(el('h2','Диагностика'),box('metrics',
           metric('Отклик PostgreSQL',d.rls==null?'Нет связи':d.db_ms+' мс','База WorldStore '+sizeText(d.db_bytes)+' · подключений '+(d.connections??'—')),
           metric('95% ответов API в пределах',d.p95_ms==null?'Нет данных':d.p95_ms+' мс','До начала ответа · запросов '+d.requests),
           metric('Ошибки сервера',String(d.errors),'HTTP 5xx · последние '+d.requests+' запросов')));
         const names = {start:'Запуск API',failure:'Ошибка сервера',health:'Сбой проверки состояния',denied:'Отказ в доступе',slow:'Медленный ответ',login:'Вход в панель',logout:'Выход из панели',inventory:'Подсчёт вложений'};
         events.replaceChildren(el('h2','Журнал событий'));
-        if (!d.events?.length) events.append(el('p',d.events?'Событий пока нет.':'Журнал недоступен.'));
+        Object.assign(names,{issued:'Выдан ключ',revoked:'Отозван ключ',conflict:'Конфликт',missing:'Файл отсутствует',corrupt:'Ошибка хеша'});
+        const all = [...(d.events||[]),...(d.watchdog?.events||[]).map(([t,k])=>[t,notice(k),0,0,'Наблюдатель'])]
+          .sort((a,b)=>b[0]-a[0]);
+        if (!all.length) events.append(el('p',d.events?'Событий пока нет.':'Журнал недоступен.'));
         else {
           const table = el('table');
           const head = table.createTHead().insertRow();
-          for (const t of ['Время','Событие','HTTP','Отклик']) head.append(el('th',t));
+          for (const t of ['Время','Компонент','Событие','HTTP','Отклик']) head.append(el('th',t));
           const body = table.createTBody();
-          for (const [ts,kind,code,ms] of d.events) {
+          for (const [ts,kind,code,ms,component] of all) {
             const row = body.insertRow();
-            for (const value of [new Date(ts*1000).toLocaleString('ru'),names[kind],code||'—',code?ms+' мс':'—'])
+            for (const value of [new Date(ts*1000).toLocaleString('ru'),component||'API',names[kind]||kind,code||'—',code?ms+' мс':'—'])
               row.append(el('td',value));
           }
           events.append(box('scroll event-list',table));
@@ -534,6 +593,8 @@ async function dashboard(gen,guest=false) {
       summary.classList.add('warning');
       summary.textContent = e.status===404 ? 'Обновите сервер для просмотра состояния.' : 'Состояние недоступно. Проверьте подключение и права.';
       cards.replaceChildren();
+      history.hidden = true;
+      history.querySelector('tbody').replaceChildren();
       events.replaceChildren();
       if ([401,403,404].includes(e.status)) { storage.remove(); note.textContent=''; return; }
     } finally {

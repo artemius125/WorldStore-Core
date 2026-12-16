@@ -44,6 +44,12 @@ async def privacy(request: Request, call_next):
             kind = "health" if path == "/health" else "failure"
         elif code in (401, 403):
             kind = "denied"
+        elif code == 409:
+            kind = "conflict"
+        elif path == "/v3/tokens" and code == 201:
+            kind = "issued"
+        elif path.startswith("/v3/tokens/") and code == 204:
+            kind = "revoked"
         elif path == "/v3/admin/session" and code == 204:
             kind = "login" if request.method == "POST" else "logout"
         elif path == "/v3/admin/storage" and code == 200:
@@ -51,7 +57,11 @@ async def privacy(request: Request, call_next):
         elif duration >= 1000:
             kind = "slow"
         if kind:
-            await run_in_threadpool(monitor.record, kind, code, duration)
+            route = getattr(request.scope.get("route"), "path", "")
+            component = route.split("/")[2] if route.startswith("/v3/") else (
+                "legacy" if route.startswith("/v1/") else "journal" if route.startswith("/private/") else "api")
+            await run_in_threadpool(monitor.record, kind, code, duration,
+                                    component if component in monitor.COMPONENTS else "api")
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response

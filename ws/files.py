@@ -3,6 +3,7 @@ import hashlib
 import os
 import re
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterable
 
@@ -33,6 +34,13 @@ def matches(path: Path, sha256: str) -> bool:
 
 
 def store(chunks: Iterable[bytes]) -> str:
+    with staged(chunks) as (digest, publish):
+        publish()
+        return digest
+
+
+@contextmanager
+def staged(chunks: Iterable[bytes]):
     directory = root()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     maximum = int(os.getenv("WS_MAX_FILE_BYTES", "1073741824"))
@@ -50,29 +58,46 @@ def store(chunks: Iterable[bytes]) -> str:
             temp.flush()
             os.fsync(temp.fileno())
         target = path_for(digest.hexdigest())
-        target.parent.mkdir(mode=0o700, exist_ok=True)
-        try:
-            os.link(temp.name, target)
-        except FileExistsError:
+
+        def verify():
             if target.stat().st_size != size or not matches(target, digest.hexdigest()):
                 raise HTTPException(500, "corrupt_blob")
-        if os.name == "posix":
-            for folder in (target.parent, directory):
-                fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+
+        # Verify immutable duplicates before taking the database write lock.
+        existing = target.exists()
+        if existing:
+            verify()
+
+        def publish():
+            if not existing:
+                target.parent.mkdir(mode=0o700, exist_ok=True)
                 try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-        return digest.hexdigest()
+                    os.link(temp.name, target)
+                except FileExistsError:
+                    verify()
+            elif not target.is_file():
+                raise HTTPException(500, "file_missing")
+            if os.name == "posix":
+                for folder in (target.parent, directory):
+                    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+
+        yield digest.hexdigest(), publish
     finally:
         Path(temp.name).unlink(missing_ok=True)
 
 
 def download(sha256: str):
+    from ws import monitor
     path = path_for(sha256)
     if not path.is_file():
+        monitor.record("missing", 404, component="files")
         raise HTTPException(404, "file_missing")
     if not matches(path, sha256):
+        monitor.record("corrupt", 500, component="files")
         raise HTTPException(500, "corrupt_blob")
     return verified_response(sha256)
 
@@ -107,14 +132,16 @@ def upload(request: Request, id: str, namespace: str, expected: int = Query(0, g
             except StopAsyncIteration:
                 return
 
-    digest = store(chunks())
-    current = _authenticate(request.headers.get("authorization", ""), False)
-    if current != user:
-        raise HTTPException(403, "credential_changed")
-    ops = [dict(id=id, namespace=namespace, expected=expected, kind="file", title=title, sha256=digest)]
     from ws.tables import validate_commit
-    with transaction(user) as conn:
-        validate_commit(conn, user["actor"], ops)
-        result = core.commit(conn, user["actor"], ops, key=key, trusted_files=True)
+    with staged(chunks()) as (digest, publish):
+        current = _authenticate(request.headers.get("authorization", ""), False)
+        if current != user:
+            raise HTTPException(403, "credential_changed")
+        ops = [dict(id=id, namespace=namespace, expected=expected, kind="file", title=title, sha256=digest)]
+        with transaction(user) as conn:
+            validate_commit(conn, user["actor"], ops)
+            result = core.commit(conn, user["actor"], ops, key=key, trusted_files=True)
+            # A conflict never publishes new bytes. A failed link rolls back the SQL.
+            publish()
     return {**result, "sha256": digest}
 

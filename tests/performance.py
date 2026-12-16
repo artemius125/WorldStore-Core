@@ -1,11 +1,75 @@
 """Opt-in synthetic HTTP timings. Run alone via pytest with WS_QA_ADMIN."""
 import os
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from statistics import median
+from threading import Barrier
 from time import perf_counter
 
 import pytest
 
 from ws import core, db, search
+
+
+def test_realistic(qa_http):
+    """Concurrent scoped clients using the real app and a disposable database."""
+    with db.connect() as conn:
+        vector = conn.execute("SELECT to_regclass('ws_embeddings') IS NOT NULL AS ok").fetchone()["ok"]
+    agents = 4
+    ready = Barrier(agents, timeout=15)
+    contexts = []
+    for i in range(agents):
+        ns = f"workload-{i}"
+        grant = qa_http.post("/v3/tokens", json=dict(name=ns, read=[ns], write=[ns]))
+        assert grant.status_code == 201
+        contexts.append((ns, {"Authorization": "Bearer " + grant.json()["token"]}))
+
+    def worker(context):
+        ns, headers = context
+        timings = defaultdict(list)
+
+        def request(label, method, path, **kwargs):
+            begin = perf_counter()
+            response = qa_http.request(method, "/v3/" + path, headers=headers, **kwargs)
+            timings[label].append(1000 * (perf_counter() - begin))
+            assert response.status_code == 200, (label, response.status_code)
+            return response
+
+        rid = ns + "-note"
+        file_path = "files/" + ns + "-file"
+        payload = bytes(range(256)) * 4096
+        text = "".join(f"Synthetic paragraph {j:04d} for review.\n" for j in range(1024))
+        ready.wait()
+        request("upload", "PUT", file_path, params={"namespace": ns}, content=payload)
+        bodies = []
+        for version in range(1, 5):
+            bodies.append(f"quartzforest {ns} {version}\n{text}")
+            op = dict(id=rid, namespace=ns, expected=version - 1, body=bodies[-1])
+            saved = request("commit", "POST", "commit", json={"ops": [op]}).json()
+            assert saved["items"] == [{"id": rid, "version": version}]
+            assert request("read", "GET", "records/" + rid).json()["body"] == bodies[-1]
+            queries = [("text", {"q": "quartzforest", "mode": "fts"})]
+            if vector:
+                embedding = dict(model="synthetic", vector=[float(version)] + [1.0] * 383)
+                request("embed", "PUT", "search/vectors", json=dict(embedding, id=rid, version=version))
+                queries.append(("vector", dict(embedding, mode="vector")))
+            for mode, query in queries:
+                rows = request(mode, "POST", "search", json=query).json()["items"]
+                assert [(r["id"], r["version"]) for r in rows] == [(rid, version)]
+            assert request("download", "GET", file_path).content == payload
+        history = request("history", "GET", "history/" + rid).json()["items"]
+        assert [row["body"] for row in history] == bodies
+        return timings
+
+    combined = defaultdict(list)
+    begin = perf_counter()
+    with ThreadPoolExecutor(max_workers=agents) as pool:
+        for sample in pool.map(worker, contexts):
+            for label, times in sample.items():
+                combined[label].extend(times)
+    print("agents", agents, "vector", vector, "elapsed s", round(perf_counter() - begin, 3))
+    for label, times in combined.items():
+        print(label, "n", len(times), "median ms", round(median(times), 1), "max ms", round(max(times), 1))
 
 
 class Explain:

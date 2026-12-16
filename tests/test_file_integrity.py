@@ -59,3 +59,30 @@ def test_restore_checks_previous_versions(restore_db):
     path.unlink()
     with pytest.raises(RuntimeError, match="missing=1 corrupt=0"):
         verify_files()
+
+
+def test_rejected_upload_keeps_no_new_blob(qa_http):
+    from hashlib import sha256
+    url = "/v3/files/staged-upload"
+    params = {"namespace": "staging", "key": "accepted-file"}
+    first = qa_http.put(url, params=params, content=b"first")
+    assert first.status_code == 200
+    assert qa_http.put(url, params=params, content=b"first").json() == first.json()
+    for key in ("accepted-file", "stale-version"):
+        payload = key.encode()
+        result = qa_http.put(url, params=dict(params, key=key), content=payload)
+        assert result.status_code == 409
+        assert not files.path_for(sha256(payload).hexdigest()).exists()
+    assert qa_http.get(url).content == b"first"
+
+
+def test_publication_failure_rolls_back(qa_http, monkeypatch):
+    def fail(*args):
+        raise OSError("synthetic disk failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files.os, "link", fail)
+        with pytest.raises(OSError, match="synthetic disk failure"):
+            qa_http.put("/v3/files/unpublished", params={"namespace": "staging"},
+                        content=b"cannot publish")
+    assert qa_http.get("/v3/records/unpublished").status_code == 404

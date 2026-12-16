@@ -12,6 +12,8 @@ from . import files
 lock = threading.Lock()
 MAX_LOG = 256 * 1024
 EVENTS = {"start", "slow", "failure", "denied", "login", "logout", "inventory", "health"}
+EVENTS.update({"issued", "revoked", "conflict", "missing", "corrupt"})
+COMPONENTS = {"api", "tables", "files", "search", "tokens", "admin", "journal", "legacy", "commit", "db"}
 FIELDS = ("timestamp", "api_ram", "db_ram", "ram", "peak", "since", "samples",
           "pg_disk", "data_disk", "disk_at", "api_restarts", "db_restarts")
 
@@ -60,10 +62,13 @@ def log_path():
     return Path(os.environ["WS_DATA_DIR"]) / "events.jsonl"
 
 
-def record(kind, code=0, ms=0):
+def record(kind, code=0, ms=0, component=None):
     if not os.getenv("WS_DATA_DIR") or kind not in EVENTS:
         return
-    line = json.dumps([int(time.time()), kind, code, round(ms)]) + "\n"
+    row = [int(time.time()), kind, code, round(ms)]
+    if component in COMPONENTS:
+        row.append(component)
+    line = json.dumps(row) + "\n"
     path = log_path()
     with lock:
         try:
@@ -93,11 +98,62 @@ def recent_events():
                 return None
             for line in reversed(lines):
                 try:
-                    ts, kind, code, ms = json.loads(line)
+                    ts, kind, code, ms, *extra = json.loads(line)
                     if kind in EVENTS and all(type(x) is int for x in (ts, code, ms)):
-                        rows.append([ts, kind, code, ms])
+                        row = [ts, kind, code, ms]
+                        if len(extra) == 1 and extra[0] in COMPONENTS:
+                            row.append(extra[0])
+                        rows.append(row)
                 except (TypeError, ValueError):
                     continue
                 if len(rows) == 50:
                     return rows
     return rows
+
+# Only numeric counters and known codes may leave the private directory.
+ISSUES = set("""api_down api_unhealthy health_failed db_down disk_low disk_elevated disk_critical
+disk_unknown metrics_stale cert_expiring cert_invalid maintenance integrity_failed integrity_stale
+growth_stale growth_fast restart_failed restart_limited notify_failed state_invalid""".split())
+ACTIONS = ISSUES | {"cleared_" + k for k in ISSUES} | {
+    "restart_attempt", "restart_done", "notified", "recovered"}
+
+
+def report(name):
+    fields = {
+        "integrity": "checked total last_complete errors missing corrupt db_errors current_bytes history_bytes unlinked_bytes unlinked",
+        "watchdog": "restarts_30d cert_days",
+        "growth": "days_left daily monthly",
+    }
+    try:
+        path = private(name + ".json")
+        if path.stat().st_size > 65536:
+            return None
+        raw = json.loads(path.read_text())
+        if not isinstance(raw, dict):
+            return None
+        ts = raw["timestamp"]
+        if type(ts) is not int or not 0 < ts <= time.time() + 5:
+            return None
+        data = dict(timestamp=ts, stale=time.time()-ts > (180 if name == "watchdog" else 3600))
+        for field in fields[name].split():
+            value = raw.get(field)
+            if type(value) is int and abs(value) < 2**63:
+                data[field] = value
+        if name == "watchdog":
+            if raw["state"] not in ("ok", "warning", "critical"):
+                return None
+            data["state"] = raw["state"]
+            data["issues"] = sorted(set(raw["issues"]) & ISSUES)
+            data["events"] = [[t, k] for t, k in raw["events"][-50:]
+                              if type(t) is int and 0 < t <= ts and k in ACTIONS]
+        elif name == "integrity":
+            if any(k not in data for k in ("checked", "total", "errors", "missing", "corrupt")):
+                return None
+            data.update(complete=raw["complete"] is True, last_failed=raw.get("last_failed") is True)
+        else:
+            keys = ("timestamp", "pg", "data", "free", "ram", "cpu")
+            data["history"] = [{k: row[k] for k in keys} for row in raw["history"][-31:]
+                               if all(type(row[k]) in (int, float) and 0 <= row[k] < 2**63 for k in keys)]
+        return data
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None

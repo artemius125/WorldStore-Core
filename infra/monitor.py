@@ -2,6 +2,8 @@
 import argparse
 import json
 import os
+import shutil
+import statistics
 from pathlib import Path
 import subprocess
 import time
@@ -60,11 +62,44 @@ def save(path, data):
     tmp.replace(path)
 
 
+DAY = 86400
+
+
+def growth(now, history, free):
+    """Keep the latest sample per UTC day. Predict from the whole volume."""
+    ts = now["disk_at"]
+    point = dict(timestamp=ts, pg=now["pg_disk"], data=now["data_disk"], free=free,
+                 ram=now.get("ram", 0), cpu=now.get("cpu", 0))
+    days = {}
+    for row in history:
+        if not isinstance(row, dict) or not all(
+                type(row.get(k)) in (int, float) and 0 <= row[k] < 2**63 for k in point):
+            continue
+        if 0 < ts - row["timestamp"] <= 31 * DAY:
+            days[row["timestamp"] // DAY] = row
+    today = ts // DAY
+    days[today] = point
+    rows = [days[k] for k in sorted(days) if today-k <= 30]
+    def delta(age):
+        old = days.get(today-age)
+        if old is not None:
+            return point["pg"] + point["data"] - old["pg"] - old["data"]
+    left = None
+    if len(rows) >= 7 and ts - rows[0]["timestamp"] >= 6 * DAY:
+        slope = statistics.linear_regression(
+            [(r["timestamp"]-ts)/DAY for r in rows], [r["free"] for r in rows]).slope
+        if slope < 0:
+            left = int(free / -slope)
+    return dict(timestamp=ts, history=rows, days_left=left, daily=delta(1), monthly=delta(30))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("project")
     parser.add_argument("state", type=Path)
     args = parser.parse_args()
+    if (args.state / "private").stat().st_uid != os.geteuid():
+        parser.error("run as the owner of the private directory (WS_UID)")
     os.umask(0o077)
     history_path = args.state / "monitor-history.json"
     try:
@@ -72,8 +107,17 @@ def main():
     except (FileNotFoundError, ValueError):
         history = []
     now = sample(args.project)
-    history = [x for x in history if 0 < now["timestamp"] - x["timestamp"] < 86400][-1439:]
+    if not isinstance(history, list):
+        history = []
+    history = [x for x in history if isinstance(x, dict) and type(x.get("timestamp")) is int
+               and 0 < now["timestamp"] - x["timestamp"] < 86400
+               and ("ram" not in x or type(x["ram"]) is int)][-1439:]
     prev = history[-1] if history else {}
+    if prev and not all(type(prev.get(k)) is int for k in ("ticks", "idle", "usage")):
+        history = []
+        prev = {}
+    if not all(type(prev.get(k)) is int for k in ("disk_at", "pg_disk", "data_disk")):
+        prev = {}
     if now["timestamp"] - prev.get("disk_at", 0) >= 900:
         try:
             db = docker("exec", args.project + "-db-1", "du", "-sk", "/var/lib/postgresql/data")
@@ -89,6 +133,14 @@ def main():
     compact = [{k: x[k] for k in ("timestamp", "ram") if k in x} for x in history[:-1]]
     save(history_path, compact + [now])
     save(args.state / "private/monitor.json", now)
+    if now.get("disk_at") == now["timestamp"]:
+        path = args.state / "private/growth.json"
+        try:
+            history = json.loads(path.read_text()).get("history")
+        except (OSError, ValueError, AttributeError):
+            history = []
+        save(path, growth(now, history if isinstance(history, list) else [],
+                          shutil.disk_usage(args.state / "data").free))
 
 
 if __name__ == "__main__":

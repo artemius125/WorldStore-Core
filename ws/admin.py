@@ -154,6 +154,8 @@ def status(user=Depends(diagnostics)):
     db_ms = round((monotonic() - before) * 1000)
     return dict(**row, **recent(), db_ms=db_ms, rss_bytes=rss(), host=host(),
                 **monitor.volume(), product=monitor.product(), events=monitor.recent_events(),
+                watchdog=monitor.report("watchdog"), growth=monitor.report("growth"),
+                integrity=monitor.report("integrity"),
                 uptime_s=round(monotonic() - started, 3), cpu_s=process_time())
 
 
