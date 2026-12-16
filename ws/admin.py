@@ -1,5 +1,7 @@
 """On-demand, owner-only diagnostics. Never return records or filesystem paths."""
 from collections import deque
+import hashlib
+import secrets
 from pathlib import Path
 import re
 import shutil
@@ -8,9 +10,10 @@ from threading import Lock
 from time import monotonic, process_time
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from starlette.concurrency import run_in_threadpool
 
-from . import db, files
+from . import auth, core, db, files
 from .auth import require_owner
 
 router = APIRouter(prefix="/v3/admin")
@@ -19,6 +22,72 @@ samples = deque(maxlen=200)
 sample_lock = Lock()
 scan_lock = Lock()
 LIMIT = 20000
+COOKIE = "__Secure-ws-panel"
+COOKIE_PATH = "/v3/admin/"
+SESSION_SECONDS = 12 * 3600
+sessions = {}
+session_lock = Lock()
+
+
+def _browser(request: Request):
+    return (request.url.scheme == "https"
+            and request.headers.get("x-worldstore") == "admin"
+            and request.headers.get("sec-fetch-site", "same-origin") == "same-origin")
+
+
+def _drop(request):
+    with session_lock:
+        sessions.pop(request.cookies.get(COOKIE), None)
+
+
+@router.post("/session", status_code=204)
+def login(request: Request, response: Response, user=Depends(require_owner)):
+    if not _browser(request):
+        raise HTTPException(403, "https_required")
+    token = secrets.token_urlsafe(32)
+    _drop(request)
+    with session_lock:
+        if len(sessions) >= 64:
+            sessions.pop(next(iter(sessions)))
+        sessions[token] = (monotonic() + SESSION_SECONDS, user["digest"])
+    response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, path=COOKIE_PATH,
+                        secure=True, httponly=True, samesite="strict")
+
+
+@router.delete("/session", status_code=204)
+def logout(request: Request, response: Response):
+    if not _browser(request):
+        raise HTTPException(403, "https_required")
+    _drop(request)
+    response.delete_cookie(COOKIE, path=COOKIE_PATH, secure=True, httponly=True, samesite="strict")
+
+
+def _session_valid(request):
+    if not _browser(request):
+        return False
+    with session_lock:
+        entry = sessions.get(request.cookies.get(COOKIE))
+    if not entry:
+        return False
+    expires, digest = entry
+    key = auth._secret("WS_OWNER_TOKEN_FILE", "owner.token")
+    if expires <= monotonic() or not key or not secrets.compare_digest(hashlib.sha256(key).hexdigest(), digest):
+        _drop(request)
+        return False
+    return True
+
+
+@router.get("/session")
+def session_status(request: Request):
+    return {"active": _session_valid(request)}
+
+
+async def diagnostics(request: Request):
+    if "authorization" in request.headers:
+        return require_owner(await auth.principal(request))
+    if not await run_in_threadpool(_session_valid, request):
+        raise HTTPException(401, "unauthorized")
+    return {"actor": core.Actor("dashboard", ("*",), ())}
 
 
 def observe(duration, status_code):
@@ -59,7 +128,7 @@ def host():
 
 
 @router.get("/status")
-def status(user=Depends(require_owner)):
+def status(user=Depends(diagnostics)):
     before = monotonic()
     try:
         with db.transaction(user) as conn:
@@ -121,7 +190,7 @@ def inventory(user):
 
 
 @router.get("/storage")
-def storage(user=Depends(require_owner)):
+def storage(user=Depends(diagnostics)):
     if not scan_lock.acquire(blocking=False):
         raise HTTPException(409, "inventory_busy")
     try:

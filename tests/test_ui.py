@@ -15,6 +15,11 @@ def client():
 
 def test_ui_static():
     http = client()
+    panel = http.get("/admin")
+    assert panel.status_code == 200 and 'data-admin' in panel.text
+    assert "secrets.js" not in panel.text
+    assert panel.headers["cache-control"] == "no-store"
+    assert "frame-ancestors 'none'" in panel.headers["content-security-policy"]
     index = http.get("/")
     assert index.status_code == 200 and 'lang="ru"' in index.text
     assert "frame-ancestors 'none'" in index.headers["content-security-policy"]

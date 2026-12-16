@@ -23,6 +23,11 @@ def index():
     return FileResponse(STATIC / "index.html", headers=HEADERS)
 
 
+@router.get("/admin", include_in_schema=False)
+def admin_page():
+    return FileResponse(STATIC / "admin.html", headers=HEADERS)
+
+
 @router.get("/ui/{name}", include_in_schema=False)
 def asset(name: str):
     if name == "secrets.js":

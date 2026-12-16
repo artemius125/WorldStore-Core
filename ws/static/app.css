@@ -63,6 +63,13 @@ th{background:#eef3f6}
 .diagnosis,.warning{padding:14px 18px;border-radius:12px;background:var(--soft);color:#07574e}
 .warning{background:#fff0dd;color:#873800}
 aside{overflow:auto}
+.admin-page{display:block}
+.admin-page header{background:#152638;color:white;padding:16px clamp(16px,4vw,60px)}
+.admin-page header small{color:#75d6be}
+.admin-page #logout{margin-left:auto;background:transparent;border-color:#587081;font-size:14px}
+.admin-page main{max-width:1250px}
+.admin-page #auth{max-width:440px;margin:10vh auto}
+.admin-page #auth button{margin-top:4px}
 @media(max-width:850px){
 body{display:block}
 aside{position:static;height:auto;padding:12px;gap:10px}

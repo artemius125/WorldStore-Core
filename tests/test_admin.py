@@ -1,3 +1,37 @@
+def test_admin_browser_session(qa_http, monkeypatch):
+    from ws import admin
+    from fastapi.testclient import TestClient
+
+    url = "/v3/admin/session"
+    headers = {"X-WorldStore": "admin"}
+    reader = qa_http.post("/v3/tokens", json={"name": "reader", "read": ["demo"]}).json()
+    browser = TestClient(qa_http.app, base_url="https://testserver", headers=headers)
+    owner = {"Authorization": qa_http.headers["Authorization"]}
+    assert qa_http.post(url, headers=headers).status_code == 403
+    assert browser.post(url, headers={"Authorization": "Bearer " + reader["token"]}).status_code == 403
+    result = browser.post(url, headers=owner)
+    assert result.status_code == 204
+    cookie = result.headers["set-cookie"].lower()
+    assert all(x in cookie for x in ("secure", "httponly", "samesite=strict", "path=/v3/admin/"))
+    assert owner["Authorization"].split()[1] not in result.headers["set-cookie"]
+    assert browser.get("/v3/admin/status").status_code == 200
+    assert browser.get("/v3/admin/storage").status_code == 200
+    assert browser.get("/v3/me").status_code == 401
+    assert browser.get("/v3/records").status_code == 401
+    assert browser.get("/v3/admin/status", headers={"X-WorldStore": "ui"}).status_code == 401
+    assert browser.get("/v3/admin/status", headers={"Authorization": "Bearer " + reader["token"]}).status_code == 403
+    saved = browser.cookies.get(admin.COOKIE)
+    assert browser.delete(url).status_code == 204
+    assert browser.get("/v3/admin/status", headers={"cookie": admin.COOKIE+"="+saved}).status_code == 401
+    assert browser.post(url, headers=owner).status_code == 204
+    with monkeypatch.context() as m:
+        m.setattr(admin, "monotonic", lambda: 10**12)
+        assert browser.get("/v3/admin/status").status_code == 401
+    assert browser.post(url, headers=owner).status_code == 204
+    monkeypatch.setenv("WS_OWNER_TOKEN_FILE", "missing-test-key")
+    assert browser.get("/v3/admin/status").status_code == 401
+
+
 def test_owner_status(qa_http):
     client = qa_http
     reader = client.post("/v3/tokens", json={"name": "reader", "read": ["demo"]}).json()

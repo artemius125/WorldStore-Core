@@ -7,7 +7,8 @@ const list = $('list'), detail = $('detail'), special = $('special');
 let user, key = '', journalKey = '', page, selected, epoch = 0, selection = 0;
 let controller = new AbortController();
 const local = location.hostname === '127.0.0.1' && location.protocol === 'http:' && document.documentElement.hasAttribute('data-desktop');
-const session = local ? document.documentElement.dataset.desktop : 'ui';
+const standalone = document.documentElement.hasAttribute('data-admin');
+const session = local ? document.documentElement.dataset.desktop : standalone ? 'admin' : 'ui';
 document.documentElement.removeAttribute('data-desktop');
 const id = () => crypto.randomUUID();
 const enc = encodeURIComponent;
@@ -67,6 +68,10 @@ async function api(path, opts = {}) {
     throw Error('Нет соединения. Проверьте доступ к WorldStore.');
   }
   if (!res.ok) {
+    if (standalone && res.status === 401 && path !== '/v3/admin/session') {
+      showPanel(false);
+      report(Error('Сеанс завершён. Войдите снова.'));
+    }
     const message = {401:'Проверьте ключ доступа.',403:'Нет доступа к разделу или записи.',404:'Запись не найдена.',409:'Версия изменилась. Скопируйте правки и обновите запись.',413:'Файл слишком большой.',422:'Проверьте поля и формат данных.'};
     throw Object.assign(Error(message[res.status] || 'Ошибка сервера ('+res.status+')'),{status:res.status});
   }
@@ -74,6 +79,47 @@ async function api(path, opts = {}) {
   signal.throwIfAborted();
   if (opts.journal) value.writable = local ? res.headers.get("X-WorldStore-Journal") === "write" : !!journalKey;
   return value;
+}
+function showPanel(active) {
+  controller.abort();
+  controller = new AbortController();
+  ++epoch;
+  special.replaceChildren();
+  $('auth').hidden = active;
+  $('logout').hidden = $('workspace').hidden = !active;
+  $('token').value = key = '';
+  if (active) return dashboard(epoch);
+}
+if (standalone) {
+  const endpoint = '/v3/admin/session';
+  const resume = async () => {
+    if (location.protocol !== 'https:') throw Error('Для входа нужен HTTPS.');
+    try { await showPanel((await api(endpoint)).active); }
+    catch(e) { showPanel(false); throw e; }
+  };
+  $('auth').onsubmit = event => {
+    event.preventDefault();
+    if ($('enter').disabled) return;
+    $('enter').disabled = true;
+    run(async()=>{
+      key = $('token').value.trim();
+      $('token').value = '';
+      try { await api(endpoint,{method:'POST'}); }
+      finally { key = ''; $('enter').disabled = false; }
+      await showPanel(true);
+    });
+  };
+  $('refresh').onclick = () => run(()=>showPanel(true));
+  $('logout').onclick = () => run(async()=>{
+    $('logout').disabled = true;
+    try { await api(endpoint,{method:'DELETE'}); showPanel(false); }
+    catch(e) { throw Error('Не удалось завершить сеанс на сервере. Повторите выход.'); }
+    finally { $('logout').disabled = false; }
+  });
+  window.addEventListener('pagehide',()=>showPanel(false));
+  window.addEventListener('pageshow',e=>{ if (e.persisted) run(resume); });
+  run(resume);
+  return;
 }
 const post = (path, data) => api(path,{method:'POST',body:JSON.stringify(data)});
 const canWrite = ns => !['legacy','journal'].includes(ns) && (user.owner || user.write.includes(ns));
