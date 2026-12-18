@@ -525,11 +525,11 @@ function seriesStats(points, from, to, format) {
 
 function metricCard(title, initialValue, initialDetail) {
   const card = el('div', null, 'chart-card');
-  const head = box('div', 'chart-head');
-  const titles = box('div', 'chart-title');
+  const head = box('chart-head');
+  const titles = box('chart-title');
   titles.append(el('h3', title));
   const value = el('strong', initialValue);
-  const detail = box('div', 'chart-detail', value, el('small', initialDetail));
+  const detail = box('chart-detail', value, el('small', initialDetail));
   head.append(titles, detail);
   const legend = el('div', null, 'chart-legend');
   const host = el('div', null, 'chart-host');
@@ -542,7 +542,7 @@ function drawMetricCard(card, cfg) {
   card.value.textContent = cfg.value;
   card.detailSmall.textContent = cfg.detail;
   card.legend.replaceChildren(...cfg.series.map((s, i) => {
-    const item = box('span', 'chart-legend-item');
+    const item = el('span', null, 'chart-legend-item');
     item.append(el('i', null, 'swatch sw' + ((i % 3) + 1)), el('span', s.name));
     return item;
   }));
@@ -576,10 +576,11 @@ async function dashboard(gen) {
   let eventFilter = null;
   let eventsCache = [];
 
-  const verdict = box('section', 'state-verdict');
-  const issueList = box('ul', 'state-issues');
+  const section = (cls, ...nodes) => { const node = el('section', null, cls); node.append(...nodes); return node; };
+  const verdict = el('section', null, 'state-verdict');
+  const issueList = el('ul', null, 'state-issues');
   verdict.append(el('strong', 'Проверяем соединение…'), issueList);
-  const periodBar = box('div', 'period-bar');
+  const periodBar = box('period-bar');
   const periodButtons = statePeriods.map(([seconds, text]) => {
     const b = button(text, () => {
       period = seconds;
@@ -610,15 +611,15 @@ async function dashboard(gen) {
     ['errors', 'Ошибки сервера · 5xx', '—', '']
   ];
   const metricCards = Object.fromEntries(metricSpecs.map(([key, title, value, detail]) => [key, metricCard(title, value, detail)]));
-  const charts = box('div', 'charts-grid', ...metricSpecs.map(([key]) => metricCards[key].card));
+  const charts = box('charts-grid', ...metricSpecs.map(([key]) => metricCards[key].card));
 
-  const maintenanceHost = box('div', 'stack');
+  const maintenanceHost = box('stack');
   const maintenanceNote = el('small', 'Фоновые задачи выполняются на сервере по расписанию; из интерфейса они не запускаются.', 'muted');
-  const maintenanceCard = box('section', 'card stack', el('h2', 'Фоновые задачи'), maintenanceHost, maintenanceNote);
+  const maintenanceCard = section('card stack', el('h2', 'Фоновые задачи'), maintenanceHost, maintenanceNote);
 
-  const growthHost = box('section', 'card stack');
-  const growthMeta = el('div', 'muted');
-  const growthStale = el('p', 'warning');
+  const growthHost = section('card stack');
+  const growthMeta = el('div', null, 'muted');
+  const growthStale = el('p', null, 'warning');
   growthStale.hidden = true;
   const growthChartHost = el('div', null, 'chart-host');
   const growthDetails = el('details');
@@ -626,13 +627,14 @@ async function dashboard(gen) {
   const growthHead = growthTable.createTHead().insertRow();
   for (const t of ['Замер', 'PostgreSQL', 'Данные API', 'Свободно', 'Память', 'CPU']) growthHead.append(el('th', t));
   const growthBody = growthTable.createTBody();
-  growthDetails.append(el('summary', 'Показать таблицу замеров · до 30 дней'), box('div', 'scroll event-list', growthTable));
+  growthDetails.append(el('summary', 'Показать таблицу замеров · до 30 дней'), box('scroll event-list', growthTable));
+  const growthLegend = el('span', null, 'chart-legend-item');
+  growthLegend.append(el('i', null, 'swatch sw1'), el('span', 'Занято базой и файлами'));
   growthHost.append(el('h2', 'Рост хранилища · 30 дней'), growthMeta, growthStale,
-    box('div', 'chart-legend', box('span', 'chart-legend-item', el('i', null, 'swatch sw1'), el('span', 'Занято базой и файлами'))),
-    growthChartHost, growthDetails);
+    box('chart-legend', growthLegend), growthChartHost, growthDetails);
 
-  const storageHost = box('section', 'card stack');
-  const storageCounts = el('div', 'chips');
+  const storageHost = section('card stack');
+  const storageCounts = el('div', null, 'chips');
   const scan = button('Посчитать вложения', async () => {
     scan.disabled = true;
     storageResult.replaceChildren(el('small', 'Считаем файлы и ссылки из всех версий…'));
@@ -640,10 +642,10 @@ async function dashboard(gen) {
       const s = await api('/v3/admin/storage');
       if (gen !== epoch) return;
       storageResult.replaceChildren(
-        box('div', 'metrics',
-          box('div', 'metric', el('small', null, 'Текущие версии'), el('strong', null, sizeText(s.current_bytes))),
-          box('div', 'metric', el('small', null, 'Только в истории'), el('strong', null, sizeText(s.history_bytes))),
-          box('div', 'metric', el('small', null, 'Без видимых ссылок'), el('strong', null, sizeText(s.unlinked_bytes)))),
+        box('metrics',
+          box('metric', el('small', null, 'Текущие версии'), el('strong', null, sizeText(s.current_bytes))),
+          box('metric', el('small', null, 'Только в истории'), el('strong', null, sizeText(s.history_bytes))),
+          box('metric', el('small', null, 'Без видимых ссылок'), el('strong', null, sizeText(s.unlinked_bytes)))),
         el('p', 'Файлов на диске — ' + s.files + '. Отсутствует — ' + s.missing + '.', s.missing ? 'warning' : 'muted'),
         el('p', 'Файлы без ссылок не удаляются автоматически. Подсчёт не изменяет данные и не проверяет содержимое.', 'muted'));
     } catch (e) {
@@ -651,24 +653,24 @@ async function dashboard(gen) {
         'Подсчёт уже идёт. Повторите позже.' : 'Не удалось завершить подсчёт. Повторите при меньшей нагрузке.', 'warning'));
     } finally { scan.disabled = false; }
   });
-  const storageResult = el('div', 'stack');
+  const storageResult = el('div', null, 'stack');
   storageHost.append(el('h2', 'Хранилище'), storageCounts,
     el('p', 'Только структура и объёмы: без названий и содержимого записей.', 'muted'),
-    box('div', 'row', scan), storageResult);
+    box('row', scan), storageResult);
 
-  const tokensHost = box('section', 'card stack');
-  const tokensList = el('div', 'tokens-list');
+  const tokensHost = section('card stack');
+  const tokensList = el('div', null, 'tokens-list');
   const revokedDetails = el('details');
-  const revokedList = el('div', 'tokens-list');
+  const revokedList = el('div', null, 'tokens-list');
   revokedDetails.append(el('summary', 'Отозванные ключи'), revokedList);
   const keysReload = button('Обновить список', async () => { tokensList.replaceChildren(el('small', 'Загружаем…')); await loadTokens(); });
-  tokensHost.append(el('div', 'row', el('h2', 'Ключи доступа'), keysReload),
+  tokensHost.append(box('row', el('h2', 'Ключи доступа'), keysReload),
     el('p', 'Один ключ обслуживает один коннектор. Отзыв необратим: клиенты с этим ключом потеряют доступ.', 'muted'),
     tokensList, revokedDetails);
 
-  const eventsHost = box('section', 'card stack');
-  const eventsFilters = box('div', 'event-filters');
-  const eventsList = el('div', 'events-list');
+  const eventsHost = section('card stack');
+  const eventsFilters = box('event-filters');
+  const eventsList = el('div', null, 'events-list');
   const eventsCount = el('small', null, 'muted');
   let eventsSignature = '';
   const eventFilterDefs = [['all', 'Все'], ['important', 'Важные'], ['bad', 'Ошибки']];
@@ -681,11 +683,11 @@ async function dashboard(gen) {
     return b;
   });
   eventsFilters.append(...eventFilterButtons);
-  eventsHost.append(el('h2', 'События сервера'), box('div', 'row', eventsFilters, eventsCount), eventsList);
+  eventsHost.append(el('h2', 'События сервера'), box('row', eventsFilters, eventsCount), eventsList);
 
-  special.replaceChildren(box('div', 'stack',
+  special.replaceChildren(box('stack',
     verdict,
-    box('section', 'card stack', el('h2', 'Ресурсы и отклик'), periodBar, charts, chartsNote),
+    section('card stack', el('h2', 'Ресурсы и отклик'), periodBar, charts, chartsNote),
     maintenanceCard, growthHost, storageHost, tokensHost, eventsHost));
 
   function tokenSummary(t) {
@@ -695,8 +697,8 @@ async function dashboard(gen) {
     return 'чтение: ' + read + ' · запись: ' + write + ids;
   }
   function tokenRow(t) {
-    const row = box('div', 'token-row');
-    const left = box('div', 'token-info');
+    const row = box('token-row');
+    const left = box('token-info');
     left.append(el('strong', t.name || 'Без имени'), el('small', tokenSummary(t)));
     const dates = [];
     if (t.created_at) dates.push('создан ' + new Date(t.created_at).toLocaleDateString('ru'));
@@ -741,8 +743,8 @@ async function dashboard(gen) {
   loadTokens();
 
   function taskRow(title, level, status, detail) {
-    const row = box('div', 'task-row');
-    const info = box('div', 'token-info');
+    const row = box('task-row');
+    const info = box('token-info');
     info.append(el('strong', title), el('small', null, detail));
     row.append(el('span', level === 'ok' ? 'В норме' : level === 'warn' ? 'Внимание' : 'Сбой', 'badge ' + level), info);
     return row;
@@ -946,9 +948,9 @@ async function dashboard(gen) {
       return;
     }
     eventsList.replaceChildren(...shown.map(r => {
-      const row = box('div', 'event-row');
+      const row = box('event-row');
       const badge = el('span', r.level === 'bad' ? 'Сбой' : r.level === 'warn' ? 'Внимание' : 'Инфо', 'badge ' + (r.level === 'bad' ? 'bad' : r.level === 'warn' ? 'warn' : 'info'));
-      const info = box('div', 'event-info', el('strong', r.label),
+      const info = box('event-info', el('strong', r.label),
         el('small', new Date(r.ts * 1000).toLocaleString('ru') + ' · ' + r.component + (r.code ? ' · HTTP ' + r.code : '') + (r.code ? ' · ' + r.ms + ' мс' : '')));
       row.append(badge, info);
       return row;

@@ -44,7 +44,7 @@ function start(ready) {
           !/^\/[^/\\]/.test(req.url) && req.url !== '/') return fail(403);
       const pathOnly = req.url.split('?')[0];
       if (req.method === 'GET' && assets.has(pathOnly)) {
-        if (pathOnly === '/' && req.headers['sec-fetch-site'] !== 'none') return fail(403);
+        if (pathOnly === '/' && !['none', 'same-origin'].includes(req.headers['sec-fetch-site'] || '')) return fail(403);
         let body = fs.readFileSync(path.resolve(__dirname,assets.get(pathOnly)),'utf8');
         if (pathOnly === '/') body=body.replace('<html ', '<html data-desktop="'+session+'" ');
         const type = pathOnly === '/' ? 'text/html' : pathOnly.endsWith('.css') ? 'text/css' : 'text/javascript';
