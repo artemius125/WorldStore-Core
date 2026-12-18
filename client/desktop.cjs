@@ -42,15 +42,16 @@ function start(ready) {
       if (closed || req.headers.host !== base ||
           (req.headers.origin && req.headers.origin !== 'http://'+base) ||
           !/^\/[^/\\]/.test(req.url) && req.url !== '/') return fail(403);
-      if (req.method === 'GET' && assets.has(req.url.split('?')[0])) {
-        if (req.url.split('?')[0] === '/' && req.headers['sec-fetch-site'] !== 'none') return fail(403);
-        let body = fs.readFileSync(path.resolve(__dirname,assets.get(req.url.split('?')[0])),'utf8');
-        if (req.url.split('?')[0] === '/') body=body.replace('<html ', '<html data-desktop="'+session+'" ');
-        const type = req.url.split('?')[0] === '/' ? 'text/html' : req.url.split('?')[0].endsWith('.css') ? 'text/css' : 'text/javascript';
+      const pathOnly = req.url.split('?')[0];
+      if (req.method === 'GET' && assets.has(pathOnly)) {
+        if (pathOnly === '/' && req.headers['sec-fetch-site'] !== 'none') return fail(403);
+        let body = fs.readFileSync(path.resolve(__dirname,assets.get(pathOnly)),'utf8');
+        if (pathOnly === '/') body=body.replace('<html ', '<html data-desktop="'+session+'" ');
+        const type = pathOnly === '/' ? 'text/html' : pathOnly.endsWith('.css') ? 'text/css' : 'text/javascript';
         res.writeHead(200,{...security,'Content-Type':type+'; charset=utf-8'});
         return res.end(body);
       }
-      const target = req.url.split('?')[0];
+      const target = pathOnly;
       if (req.headers['x-worldstore'] !== session || req.headers['sec-fetch-site'] !== 'same-origin') return fail(403);
       expiry.refresh();
       if (req.method === 'POST' && req.url === '/local/logout') {
@@ -83,7 +84,8 @@ function start(ready) {
   server.once('close',()=>clearTimeout(expiry));
   server.listen(0,'127.0.0.1',()=>{
     base='127.0.0.1:'+server.address().port;
-    ready('http://'+base+'/');
+    const state = process.argv.includes('--state') || process.env.WORLDSTORE_PAGE === 'state';
+    ready('http://'+base+'/' + (state ? '?page=state' : ''));
   });
   return server;
 }
