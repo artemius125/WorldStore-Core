@@ -8,6 +8,7 @@ from . import monitor
 import stat
 from threading import Lock
 from time import monotonic, process_time
+import time
 
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -20,6 +21,13 @@ router = APIRouter(prefix="/v3/admin")
 started = monotonic()
 samples = deque(maxlen=200)
 sample_lock = Lock()
+metric_history = deque(maxlen=720)
+metric_lock = Lock()
+metric_last = None
+METRIC_SECONDS = 5
+records_cache = {"at": 0.0, "value": None, "truncated": False}
+records_lock = Lock()
+RECORDS_TTL = 30
 scan_lock = Lock()
 LIMIT = 20000
 COOKIE = "__Secure-ws-panel"
@@ -127,6 +135,64 @@ def host():
         return None
 
 
+def _numeric(value):
+    return value if type(value) in (int, float) else None
+
+
+def record_metrics(data):
+    """Keep a short in-memory trend for the open dashboard; never returns secrets."""
+    global metric_last
+    now = time.time()
+    product = data.get("product") or {}
+    sample = {
+        "timestamp": int(now),
+        "cpu": _numeric(product.get("cpu")),
+        "host_cpu": _numeric(product.get("host_cpu")),
+        "ram": _numeric(product.get("ram")),
+        "api_ram": _numeric(product.get("api_ram")),
+        "db_ram": _numeric(product.get("db_ram")),
+        "pg_disk": _numeric(product.get("pg_disk")),
+        "data_disk": _numeric(product.get("data_disk")),
+        "disk_used": _numeric(data.get("disk_used")),
+        "disk_free": _numeric(data.get("disk_free")),
+        "disk_total": _numeric(data.get("disk_total")),
+        "db_ms": _numeric(data.get("db_ms")),
+        "p95_ms": _numeric(data.get("p95_ms")),
+        "errors": _numeric(data.get("errors")),
+        "requests": _numeric(data.get("requests")),
+    }
+    with metric_lock:
+        if metric_last is None or now - metric_last >= METRIC_SECONDS:
+            metric_history.append(sample)
+            metric_last = now
+        return list(metric_history)
+
+
+def records_summary(user):
+    """Cached namespace/kind counts; only aggregate numbers leave this function."""
+    now = monotonic()
+    with records_lock:
+        if records_cache["value"] is not None and now - records_cache["at"] < RECORDS_TTL:
+            return records_cache["value"], records_cache["truncated"]
+        try:
+            with db.transaction(user) as conn:
+                conn.execute("SET LOCAL statement_timeout = '2s'")
+                rows = conn.execute("""
+                    SELECT namespace, kind, count(*) AS count FROM ws_records
+                    WHERE NOT deleted GROUP BY namespace, kind
+                    ORDER BY namespace, kind LIMIT 201
+                """).fetchall()
+            truncated = len(rows) > 200
+            value = [dict(namespace=item["namespace"], kind=item["kind"], count=int(item["count"]))
+                     for item in rows[:200]]
+            records_cache.update(at=now, value=value, truncated=truncated)
+            return value, truncated
+        except psycopg.Error:
+            if records_cache["value"] is not None:
+                return records_cache["value"], records_cache["truncated"]
+            return None, False
+
+
 @router.get("/summary")
 def summary(request: Request):
     if not (_browser(request) and request.client and monitor.allowed(request.client.host)):
@@ -152,11 +218,15 @@ def status(user=Depends(diagnostics)):
     except psycopg.Error:
         row = dict(seq=None, rls=None, db_bytes=None, connections=None)
     db_ms = round((monotonic() - before) * 1000)
-    return dict(**row, **recent(), db_ms=db_ms, rss_bytes=rss(), host=host(),
-                **monitor.volume(), product=monitor.product(), events=monitor.recent_events(),
-                watchdog=monitor.report("watchdog"), growth=monitor.report("growth"),
-                integrity=monitor.report("integrity"),
-                uptime_s=round(monotonic() - started, 3), cpu_s=process_time())
+    records, truncated = records_summary(user)
+    result = dict(**row, **recent(), db_ms=db_ms, rss_bytes=rss(), host=host(),
+                  **monitor.volume(), product=monitor.product(), events=monitor.recent_events(),
+                  watchdog=monitor.report("watchdog"), growth=monitor.report("growth"),
+                  integrity=monitor.report("integrity"), records_by_kind=records,
+                  records_truncated=truncated,
+                  uptime_s=round(monotonic() - started, 3), cpu_s=process_time())
+    result["metrics_history"] = record_metrics(result)
+    return result
 
 
 def inventory(user):

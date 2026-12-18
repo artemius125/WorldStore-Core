@@ -94,3 +94,67 @@ h1{font-size:22px}
 .admin-page .metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
 .admin-page header button:hover{background:#284156}
 @media(max-width:850px){.admin-page .metrics{grid-template-columns:1fr}}
+
+/* Состояние: единый пульт владельца */
+.state-verdict{display:grid;gap:8px;padding:18px 20px;border-radius:14px;border:1px solid var(--line);background:white}
+.state-verdict strong{font-size:21px;letter-spacing:-.3px}
+.state-verdict.ok{background:#e6f6f0;border-color:#a8d8cc;color:#07574e}
+.state-verdict.warn{background:#fff3e0;border-color:#efd39f;color:#7c4500}
+.state-verdict.bad{background:#ffebe6;border-color:#e7b1a4;color:#8d2c19}
+.state-verdict small{color:inherit;opacity:.85}
+.state-issues{margin:2px 0 0;padding-left:20px;display:grid;gap:4px;color:inherit}
+.state-issues li.bad{font-weight:600}
+.period-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.period-label{font-size:13px;color:#5c7083;font-weight:550}
+.period-bar button{padding:6px 12px;font-size:14px}
+.period-bar button.active,.event-filters button.active{background:var(--accent);color:#fff;border-color:transparent}
+.charts-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));gap:14px}
+.chart-card{background:white;border:1px solid var(--line);border-radius:14px;padding:16px;display:grid;gap:8px;min-width:0}
+.chart-card.metric-bad{border-color:#dba293;background:#fff9f7}
+.chart-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}
+.chart-title h3{font-size:14px;font-weight:600;color:#5c7083}
+.chart-detail{text-align:right;display:grid;gap:2px;min-width:0}
+.chart-detail strong{font-size:22px;letter-spacing:-.4px;font-variant-numeric:tabular-nums}
+.chart-detail small{font-size:12px;max-width:260px}
+.chart-host{min-height:118px}
+.chart-svg{width:100%;height:auto;display:block;overflow:visible}
+.chart-svg .grid{stroke:#dce3eb;stroke-width:1}
+.chart-svg text{fill:#5c7083;font-size:9px}
+.chart-note{display:block;margin-top:-4px}
+.chart-legend{display:flex;flex-wrap:wrap;gap:10px;font-size:12px;color:#5c7083}
+.chart-legend-item{display:inline-flex;align-items:center;gap:4px}
+.swatch{display:inline-block;width:10px;height:10px;border-radius:3px}
+.sw1{background:#0f7b6c}.sw2{background:#2f6fad}.sw3{background:#b7791f}
+.chart-stats{font-size:12px}
+.task-row{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:white;flex-wrap:wrap}
+.token-info{display:grid;gap:3px;min-width:min(240px,100%);flex:1}
+.token-info small{display:block;overflow-wrap:anywhere}
+.badge{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:650;white-space:nowrap}
+.badge.ok{background:#e1f3ee;color:#07574e}
+.badge.warn{background:#fff0dd;color:#873800}
+.badge.bad{background:#ffede7;color:#9e3320}
+.badge.info{background:#eef3f6;color:#40566b}
+.tokens-list{display:grid;gap:8px}
+.token-row{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:white;flex-wrap:wrap}
+button.danger{color:#9e3320;border-color:#e7b1a4}
+button.danger:hover{background:#fff1ed}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{padding:4px 9px;border-radius:999px;background:#eef3f6;font-size:12px;color:#33485b}
+.event-filters{display:flex;flex-wrap:wrap;gap:6px}
+.event-filters button{padding:6px 11px;font-size:13px}
+.events-list{display:grid;gap:6px;max-height:420px;overflow:auto}
+.event-row{display:flex;gap:10px;align-items:flex-start;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:white}
+.event-info{display:grid;gap:2px;min-width:0}
+.event-info strong{overflow-wrap:anywhere}
+@media(max-width:850px){
+  .state-verdict{padding:14px}
+  .state-verdict strong{font-size:18px}
+  .chart-head{align-items:flex-start}
+  .chart-detail{text-align:left}
+  .chart-detail small{max-width:none}
+  .charts-grid{grid-template-columns:1fr}
+  .chart-card{padding:13px}
+  .period-bar button{padding:6px 10px}
+  .token-row{align-items:stretch}
+  .event-filters button{font-size:12px}
+}

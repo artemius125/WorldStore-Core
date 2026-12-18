@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from .auth import principal
@@ -25,7 +25,7 @@ def index():
 
 @router.get("/admin", include_in_schema=False)
 def admin_page():
-    return FileResponse(STATIC / "admin.html", headers=HEADERS)
+    return RedirectResponse("/?page=state", status_code=303, headers=HEADERS)
 
 
 @router.get("/ui/{name}", include_in_schema=False)

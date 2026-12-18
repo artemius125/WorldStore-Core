@@ -14,9 +14,10 @@ const assets = new Map([
   ['/ui/app.css','../ws/static/app.css'], ['/ui/secrets.js','vault/secrets.js']
 ]);
 const allowed = {
-  GET: /^\/(?:v3\/(?:me|admin\/(?:status|storage)|(?:records|history|files)\/.+)|v1\/(?:describe|records)|private\/journal\/(?:review|derived))$/,
+  GET: /^\/(?:v3\/(?:me|tokens|admin\/(?:status|storage)|(?:records|history|files)\/.+)|v1\/(?:describe|records)|private\/journal\/(?:review|derived))$/,
   PUT: /^\/v3\/files\/[^/]+$/,
-  POST: /^\/(?:v3\/(?:commit|ui\/feed|search|tables(?:\/[^/]+\/(?:query|rows))?)|v1\/commits|private\/journal\/derived)$/
+  POST: /^\/(?:v3\/(?:commit|ui\/feed|search|tables(?:\/[^/]+\/(?:query|rows))?)|v1\/commits|private\/journal\/derived)$/,
+  DELETE: /^\/v3\/tokens\/[0-9a-f]{64}$/
 };
 const security = {
   'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
@@ -41,15 +42,15 @@ function start(ready) {
       if (closed || req.headers.host !== base ||
           (req.headers.origin && req.headers.origin !== 'http://'+base) ||
           !/^\/[^/\\]/.test(req.url) && req.url !== '/') return fail(403);
-      const target = req.url.split('?')[0];
-      if (req.method === 'GET' && assets.has(req.url)) {
-        if (target === '/' && req.headers['sec-fetch-site'] !== 'none') return fail(403);
-        let body = fs.readFileSync(path.resolve(__dirname,assets.get(target)),'utf8');
-        if (target === '/') body=body.replace('<html ', '<html data-desktop="'+session+'" ');
-        const type = target === '/' ? 'text/html' : target.endsWith('.css') ? 'text/css' : 'text/javascript';
+      if (req.method === 'GET' && assets.has(req.url.split('?')[0])) {
+        if (req.url.split('?')[0] === '/' && req.headers['sec-fetch-site'] !== 'none') return fail(403);
+        let body = fs.readFileSync(path.resolve(__dirname,assets.get(req.url.split('?')[0])),'utf8');
+        if (req.url.split('?')[0] === '/') body=body.replace('<html ', '<html data-desktop="'+session+'" ');
+        const type = req.url.split('?')[0] === '/' ? 'text/html' : req.url.split('?')[0].endsWith('.css') ? 'text/css' : 'text/javascript';
         res.writeHead(200,{...security,'Content-Type':type+'; charset=utf-8'});
         return res.end(body);
       }
+      const target = req.url.split('?')[0];
       if (req.headers['x-worldstore'] !== session || req.headers['sec-fetch-site'] !== 'same-origin') return fail(403);
       expiry.refresh();
       if (req.method === 'POST' && req.url === '/local/logout') {

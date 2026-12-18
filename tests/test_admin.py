@@ -46,6 +46,9 @@ def test_owner_status(qa_http):
     assert data["db_bytes"] > 0 and data["rls"]
     assert data["disk_total"] >= data["disk_free"] > 0
     assert data["seq"] == client.get("/v3/snapshot").json()["seq"]
+    assert isinstance(data["metrics_history"], list) and len(data["metrics_history"]) >= 1
+    assert "timestamp" in data["metrics_history"][0]
+    assert isinstance(data["records_by_kind"], list) and isinstance(data["records_truncated"], bool)
 
 
 def test_storage_history(qa_http):
@@ -66,6 +69,30 @@ def test_storage_history(qa_http):
     assert data["files"] == 3
     files.path_for(response.json()["sha256"]).unlink()
     assert qa_http.get("/v3/admin/storage").json()["missing"] >= 1
+
+
+def test_metric_history_is_bounded_throttled_and_sanitized(monkeypatch):
+    from collections import deque
+    from ws import admin
+
+    monkeypatch.setattr(admin, "metric_history", deque(maxlen=2))
+    monkeypatch.setattr(admin, "metric_last", None)
+    monkeypatch.setattr(admin.time, "time", lambda: 1000.0)
+    sample = dict(product=dict(cpu=12.5, host_cpu=20, ram=300, api_ram=100, db_ram=200,
+                               pg_disk=10, data_disk=20), disk_used=50, disk_free=950, disk_total=1000,
+                  db_ms=4, p95_ms=8, errors=0, requests=7, secret="hidden")
+    first = admin.record_metrics(sample)
+    assert len(first) == 1 and first[0]["cpu"] == 12.5 and first[0]["disk_used"] == 50
+    assert first[0]["timestamp"] == 1000 and first[0]["pg_disk"] == 10
+    assert "secret" not in str(first)
+    monkeypatch.setattr(admin.time, "time", lambda: 1004.9)
+    assert len(admin.record_metrics(sample)) == 1
+    monkeypatch.setattr(admin.time, "time", lambda: 1005.1)
+    admin.record_metrics({**sample, "errors": 2})
+    monkeypatch.setattr(admin.time, "time", lambda: 1011.0)
+    last = admin.record_metrics({**sample, "errors": 3})
+    assert len(last) == 2 and last[-1]["errors"] == 3 and last[0]["errors"] == 2
+    assert [row["errors"] for row in last] == [2, 3]
 
 
 def test_recent_timer_window(monkeypatch):

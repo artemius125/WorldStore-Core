@@ -436,176 +436,599 @@ function sizeText(bytes) {
   while (bytes >= 1024 && i < units.length-1) { bytes /= 1024; i++; }
   return bytes.toLocaleString('ru',{maximumFractionDigits:1})+' '+units[i];
 }
-function maintenance(d,metric,issues,history) {
-  const {watchdog:w,integrity:i,growth:g} = d;
-  const date = t => t ? new Date(t*1000).toLocaleString('ru') : 'Нет данных';
-  const delta = n => n == null ? 'Нет данных' : (n<0?'−':n>0?'+':'')+sizeText(Math.abs(n));
-  if (!w || w.stale) issues.push('Нет свежего отчёта наблюдателя.');
-  else for (const k of w.issues) issues.push(notice(k)+'.');
-  if (!i || i.stale) issues.push('Нет свежей проверки целостности.');
-  const failed = i && (i.last_failed || i.missing || i.corrupt || i.errors);
-  if (failed && !w?.issues.includes('integrity_failed')) issues.push('Проверьте целостность данных.');
-  if (!g || g.stale) issues.push('Нет свежей статистики роста.');
-  const rows = history.querySelector('tbody');
-  rows.replaceChildren();
-  for (const r of [...(g?.history||[])].reverse()) {
-    const row = rows.insertRow();
-    for (const value of [date(r.timestamp),sizeText(r.pg),sizeText(r.data),sizeText(r.free),sizeText(r.ram),r.cpu+' %'])
-      row.append(el('td',value));
-  }
-  history.hidden = !rows.rows.length;
-  const block = box('stack',el('h2','Здоровье хранилища'),box('metrics',
-    metric('Наблюдатель',!w||w.stale?'Нет связи':({ok:'В норме',warning:'Внимание',critical:'Сбой'})[w.state],
-      date(w?.timestamp)+' · Перезапусков за 30 дней — '+(w?.restarts_30d??'—')),
-    metric('Сертификат HTTPS',w?.cert_days==null?'Нет данных':w.cert_days+' дн.'),
-    metric('Целостность',!i||i.stale?'Нет данных':failed?'Есть ошибки':i.complete?'Проверено':'Идёт проверка',
-      'Последний полный обход · '+date(i?.last_complete))));
-  if (i) block.append(box('metrics',
-    metric('Проверено файлов',i.checked+' из '+i.total,'Отсутствуют — '+i.missing+' · Повреждены — '+i.corrupt+' · Ошибок — '+i.errors),
-    metric('Текущие вложения',sizeText(i.current_bytes),'Только в истории · '+sizeText(i.history_bytes)),
-    metric('Без ссылок',sizeText(i.unlinked_bytes),i.complete?'По последней проверке':'Предварительные данные')));
-  block.append(el('h2','Рост хранилища'),box('metrics',
-    metric('С предыдущего дня',delta(g?.daily),'База и данные API'),
-    metric('За 30 дней',delta(g?.monthly),'База и данные API'),
-    metric('До заполнения раздела',g?.stale || g?.days_left==null?'Нет прогноза':g.days_left+' дн.',
-      'По свободному месту всего раздела · от 7 дней наблюдений')));
-  return block;
+const CHART_COLORS = ['#0f7b6c', '#2f6fad', '#b7791f'];
+const statePeriods = [[300, '5 мин'], [900, '15 мин'], [3600, '1 ч']];
+
+function svgNode(tag, attrs) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  if (attrs) for (const [key, value] of Object.entries(attrs))
+    if (value != null) node.setAttribute(key, String(value));
+  return node;
 }
-async function dashboard(gen,guest=false) {
+
+function lineChart(series, from, to, formatY, height = 132, gapSeconds = 60) {
+  const W = 320, H = height, L = 40, R = 8, T = 8, B = 20;
+  const svg = svgNode('svg', {viewBox: '0 0 ' + W + ' ' + H, class: 'chart-svg', role: 'img',
+    'aria-label': series.map(s => s.name).join(', ')});
+  const prepared = series.map((s, index) => ({
+    name: s.name, color: s.color || CHART_COLORS[index % CHART_COLORS.length],
+    points: (s.points || []).filter(p => p && p.t >= from && p.t <= to && Number.isFinite(p.t)).sort((a, b) => a.t - b.t)
+  }));
+  const times = new Set();
+  for (const s of prepared) for (const p of s.points)
+    if (p.v != null && Number.isFinite(p.v)) times.add(p.t);
+  const values = prepared.flatMap(s => s.points.filter(p => p.v != null && Number.isFinite(p.v)).map(p => p.v));
+  if (!values.length) {
+    const empty = svgNode('text', {x: W / 2, y: H / 2, 'text-anchor': 'middle'});
+    empty.textContent = 'Нет данных';
+    svg.append(empty);
+    return {node: svg, count: 0};
+  }
+  const max = Math.max(...values) * 1.12 || 1;
+  const min = Math.min(0, ...values);
+  const span = to - from || 1;
+  const X = t => L + (W - L - R) * ((t - from) / span);
+  const Y = v => T + (H - T - B) * (1 - (v - min) / (max - min || 1));
+  for (let i = 0; i <= 2; i++) {
+    const yy = T + (H - T - B) * i / 2;
+    svg.append(svgNode('line', {x1: L, y1: yy, x2: W - R, y2: yy, class: 'grid'}));
+    const label = svgNode('text', {x: L - 4, y: yy + 3, 'text-anchor': 'end'});
+    label.textContent = formatY(max - (max - min) * i / 2);
+    svg.append(label);
+  }
+  for (const s of prepared) {
+    let segment = [];
+    let previous = null;
+    const flush = () => {
+      if (segment.length > 1) {
+        svg.append(svgNode('polyline', {points: segment.join(' '), fill: 'none', stroke: s.color,
+          'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round'}));
+      } else if (segment.length === 1) {
+        const [cx, cy] = segment[0].split(',');
+        svg.append(svgNode('circle', {cx, cy, r: 2.4, fill: s.color}));
+      }
+      segment = [];
+    };
+    for (const p of s.points) {
+      if (p.v == null || !Number.isFinite(p.v)) { flush(); previous = null; continue; }
+      if (previous != null && p.t - previous > gapSeconds) flush();
+      segment.push(X(p.t).toFixed(1) + ',' + Y(p.v).toFixed(1));
+      previous = p.t;
+    }
+    flush();
+    const last = [...s.points].reverse().find(p => p.v != null && Number.isFinite(p.v));
+    if (last) svg.append(svgNode('circle', {cx: X(last.t), cy: Y(last.v), r: 2.8, fill: s.color}));
+  }
+  [[0, 'start'], [0.5, 'middle'], [1, 'end']].forEach(([fraction, anchor]) => {
+    const t = from + span * fraction;
+    const tick = svgNode('text', {x: L + (W - L - R) * fraction, y: H - 4, 'text-anchor': anchor});
+    const date = new Date(t * 1000);
+    const sameDay = new Date(from * 1000).toDateString() === new Date(to * 1000).toDateString();
+    tick.textContent = sameDay
+      ? date.toLocaleTimeString('ru', {hour: '2-digit', minute: '2-digit'})
+      : date.toLocaleDateString('ru', {day: 'numeric', month: 'short'});
+    svg.append(tick);
+  });
+  const title = svgNode('title');
+  title.textContent = prepared.map(s => s.name).join(', ');
+  svg.append(title);
+  return {node: svg, count: times.size};
+}
+
+function seriesStats(points, from, to, format) {
+  const values = points.filter(p => p.t >= from && p.t <= to && p.v != null && Number.isFinite(p.v)).map(p => p.v);
+  if (!values.length) return '';
+  const min = Math.min(...values), max = Math.max(...values);
+  const average = values.reduce((a, b) => a + b, 0) / values.length;
+  return 'мин ' + format(min) + ' · сред ' + format(average) + ' · макс ' + format(max);
+}
+
+function metricCard(title, initialValue, initialDetail) {
+  const card = el('div', null, 'chart-card');
+  const head = box('div', 'chart-head');
+  const titles = box('div', 'chart-title');
+  titles.append(el('h3', title));
+  const value = el('strong', initialValue);
+  const detail = box('div', 'chart-detail', value, el('small', initialDetail));
+  head.append(titles, detail);
+  const legend = el('div', null, 'chart-legend');
+  const host = el('div', null, 'chart-host');
+  const stats = el('small', null, 'chart-stats');
+  card.append(head, legend, host, stats);
+  return {card, value, detailSmall: detail.querySelector('small'), legend, host, stats};
+}
+
+function drawMetricCard(card, cfg) {
+  card.value.textContent = cfg.value;
+  card.detailSmall.textContent = cfg.detail;
+  card.legend.replaceChildren(...cfg.series.map((s, i) => {
+    const item = box('span', 'chart-legend-item');
+    item.append(el('i', null, 'swatch sw' + ((i % 3) + 1)), el('span', s.name));
+    return item;
+  }));
+  const chart = lineChart(cfg.series, cfg.from, cfg.to, cfg.formatY);
+  card.host.replaceChildren(chart.node);
+  if (chart.count < 2) card.host.append(el('small', 'Собираем историю: замеров — ' + chart.count, 'chart-note'));
+  card.stats.textContent = cfg.stats || '';
+}
+
+const eventBad = new Set(['api_down', 'api_unhealthy', 'db_down', 'health_failed', 'failure', 'conflict', 'missing',
+  'corrupt', 'integrity_failed', 'restart_failed', 'notify_failed', 'disk_critical', 'cert_invalid', 'state_invalid']);
+const eventWarn = new Set(['denied', 'slow', 'health', 'metrics_stale', 'disk_low', 'disk_elevated', 'disk_unknown',
+  'cert_expiring', 'maintenance', 'integrity_stale', 'growth_stale', 'growth_fast', 'restart_attempt',
+  'restart_limited', 'notified', 'recovered']);
+
+function levelForKind(kind) {
+  if (kind.startsWith('cleared_')) return 'info';
+  if (eventBad.has(kind) || kind.endsWith('_down') || kind.endsWith('_failed')) return 'bad';
+  if (eventWarn.has(kind)) return 'warn';
+  return 'info';
+}
+
+function eventLabel(kind) {
+  return notices[kind] || (kind.startsWith('cleared_') ? 'Устранено · ' + eventLabel(kind.slice(8)) : kind);
+}
+
+async function dashboard(gen) {
   const signal = controller.signal;
-  const summary = el('p','Проверяем соединение…','diagnosis');
-  summary.setAttribute('role','status');
-  const cards = box('stack'), events = box('card'), reportBox = box('stack');
-  const scan = button('Посчитать вложения',async()=>{
+  let period = 900;
+  let lastData = null;
+  let eventFilter = null;
+  let eventsCache = [];
+
+  const verdict = box('section', 'state-verdict');
+  const issueList = box('ul', 'state-issues');
+  verdict.append(el('strong', 'Проверяем соединение…'), issueList);
+  const periodBar = box('div', 'period-bar');
+  const periodButtons = statePeriods.map(([seconds, text]) => {
+    const b = button(text, () => {
+      period = seconds;
+      syncPeriod();
+      if (lastData) renderMetrics(lastData);
+    });
+    b.dataset.period = String(seconds);
+    b.type = 'button';
+    b.setAttribute('aria-pressed', seconds === period ? 'true' : 'false');
+    return b;
+  });
+  periodBar.append(el('span', 'Графики:', 'period-label'), ...periodButtons);
+  function syncPeriod() {
+    for (const b of periodButtons) {
+      const active = Number(b.dataset.period) === period;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+  }
+  syncPeriod();
+  const chartsNote = el('small', 'Графики копят историю, пока открыта эта вкладка; после перезапуска API история начинается заново. Один замер в 5 секунд.', 'muted');
+  const metricSpecs = [
+    ['cpu', 'Процессор', '—', ''],
+    ['memory', 'Оперативная память', '—', ''],
+    ['disk', 'Диск сервера', '—', ''],
+    ['api', 'Ответ API · 95%', '—', ''],
+    ['db', 'PostgreSQL', '—', ''],
+    ['errors', 'Ошибки сервера · 5xx', '—', '']
+  ];
+  const metricCards = Object.fromEntries(metricSpecs.map(([key, title, value, detail]) => [key, metricCard(title, value, detail)]));
+  const charts = box('div', 'charts-grid', ...metricSpecs.map(([key]) => metricCards[key].card));
+
+  const maintenanceHost = box('div', 'stack');
+  const maintenanceNote = el('small', 'Фоновые задачи выполняются на сервере по расписанию; из интерфейса они не запускаются.', 'muted');
+  const maintenanceCard = box('section', 'card stack', el('h2', 'Фоновые задачи'), maintenanceHost, maintenanceNote);
+
+  const growthHost = box('section', 'card stack');
+  const growthMeta = el('div', 'muted');
+  const growthStale = el('p', 'warning');
+  growthStale.hidden = true;
+  const growthChartHost = el('div', null, 'chart-host');
+  const growthDetails = el('details');
+  const growthTable = el('table');
+  const growthHead = growthTable.createTHead().insertRow();
+  for (const t of ['Замер', 'PostgreSQL', 'Данные API', 'Свободно', 'Память', 'CPU']) growthHead.append(el('th', t));
+  const growthBody = growthTable.createTBody();
+  growthDetails.append(el('summary', 'Показать таблицу замеров · до 30 дней'), box('div', 'scroll event-list', growthTable));
+  growthHost.append(el('h2', 'Рост хранилища · 30 дней'), growthMeta, growthStale,
+    box('div', 'chart-legend', box('span', 'chart-legend-item', el('i', null, 'swatch sw1'), el('span', 'Занято базой и файлами'))),
+    growthChartHost, growthDetails);
+
+  const storageHost = box('section', 'card stack');
+  const storageCounts = el('div', 'chips');
+  const scan = button('Посчитать вложения', async () => {
     scan.disabled = true;
-    reportBox.replaceChildren(el('small','Считаем файлы и ссылки из всех версий…'));
+    storageResult.replaceChildren(el('small', 'Считаем файлы и ссылки из всех версий…'));
     try {
       const s = await api('/v3/admin/storage');
       if (gen !== epoch) return;
-      reportBox.replaceChildren(
-        box('metrics',metric('Текущие версии',sizeText(s.current_bytes)),
-          metric('Только в истории',sizeText(s.history_bytes)),
-          metric('Без видимых ссылок',sizeText(s.unlinked_bytes))),
-        el('p','Файлов на диске — '+s.files+'. Отсутствует — '+s.missing+'.',s.missing?'warning':'muted'));
-      if (s.missing) reportBox.append(el('p','Проверьте доступность хранилища и целостность вложений.'));
+      storageResult.replaceChildren(
+        box('div', 'metrics',
+          box('div', 'metric', el('small', null, 'Текущие версии'), el('strong', null, sizeText(s.current_bytes))),
+          box('div', 'metric', el('small', null, 'Только в истории'), el('strong', null, sizeText(s.history_bytes))),
+          box('div', 'metric', el('small', null, 'Без видимых ссылок'), el('strong', null, sizeText(s.unlinked_bytes)))),
+        el('p', 'Файлов на диске — ' + s.files + '. Отсутствует — ' + s.missing + '.', s.missing ? 'warning' : 'muted'),
+        el('p', 'Файлы без ссылок не удаляются автоматически. Подсчёт не изменяет данные и не проверяет содержимое.', 'muted'));
     } catch (e) {
-      if (gen === epoch) reportBox.replaceChildren(el('p',e.status===409 ?
-        'Подсчёт уже идёт. Повторите позже.' : 'Не удалось завершить подсчёт. Повторите при меньшей нагрузке.','warning'));
+      if (gen === epoch) storageResult.replaceChildren(el('p', e.status === 409 ?
+        'Подсчёт уже идёт. Повторите позже.' : 'Не удалось завершить подсчёт. Повторите при меньшей нагрузке.', 'warning'));
     } finally { scan.disabled = false; }
   });
-  const storage = box('card',box('row',el('h2','Вложения'),scan),
-    el('p','Каждый файл учитывается один раз. Во время загрузки файл может временно остаться без ссылки. Подсчёт не изменяет данные и не проверяет содержимое.','muted'),reportBox);
-  const note = el('small','Замер ресурсов каждую минуту, размера данных каждые 15 минут. Пик памяти за последние 24 часа.');
-  const panel = box('stack',summary,cards,note);
-  const history = el('details',null,'card');
-  history.hidden = true;
-  const daily = el('table'), columns = daily.createTHead().insertRow();
-  for (const t of ['Замер','PostgreSQL','Данные API','Свободно','Память','CPU']) columns.append(el('th',t));
-  daily.createTBody();
-  history.append(el('summary','Последний замер за каждый день · до 30 дней назад'),box('scroll event-list',daily));
-  if (!guest) panel.append(history,storage,events);
-  special.replaceChildren(panel);
-  function metric(label,value,detail) {
-    const node = box('metric',el('small',label),el('strong',value));
-    if (detail) node.append(el('small',detail));
-    return node;
+  const storageResult = el('div', 'stack');
+  storageHost.append(el('h2', 'Хранилище'), storageCounts,
+    el('p', 'Только структура и объёмы: без названий и содержимого записей.', 'muted'),
+    box('div', 'row', scan), storageResult);
+
+  const tokensHost = box('section', 'card stack');
+  const tokensList = el('div', 'tokens-list');
+  const revokedDetails = el('details');
+  const revokedList = el('div', 'tokens-list');
+  revokedDetails.append(el('summary', 'Отозванные ключи'), revokedList);
+  const keysReload = button('Обновить список', async () => { tokensList.replaceChildren(el('small', 'Загружаем…')); await loadTokens(); });
+  tokensHost.append(el('div', 'row', el('h2', 'Ключи доступа'), keysReload),
+    el('p', 'Один ключ обслуживает один коннектор. Отзыв необратим: клиенты с этим ключом потеряют доступ.', 'muted'),
+    tokensList, revokedDetails);
+
+  const eventsHost = box('section', 'card stack');
+  const eventsFilters = box('div', 'event-filters');
+  const eventsList = el('div', 'events-list');
+  const eventsCount = el('small', null, 'muted');
+  let eventsSignature = '';
+  const eventFilterDefs = [['all', 'Все'], ['important', 'Важные'], ['bad', 'Ошибки']];
+  const eventFilterButtons = eventFilterDefs.map(([key]) => {
+    const b = button('', () => {
+      eventFilter = key;
+      if (lastData) renderEvents(lastData);
+    });
+    b.dataset.filter = key;
+    return b;
+  });
+  eventsFilters.append(...eventFilterButtons);
+  eventsHost.append(el('h2', 'События сервера'), box('div', 'row', eventsFilters, eventsCount), eventsList);
+
+  special.replaceChildren(box('div', 'stack',
+    verdict,
+    box('section', 'card stack', el('h2', 'Ресурсы и отклик'), periodBar, charts, chartsNote),
+    maintenanceCard, growthHost, storageHost, tokensHost, eventsHost));
+
+  function tokenSummary(t) {
+    const read = (t.read || []).join(', ') || '—';
+    const write = (t.write || []).join(', ') || 'нет';
+    const ids = t.ids ? ' · ID: ' + t.ids.length : '';
+    return 'чтение: ' + read + ' · запись: ' + write + ids;
   }
-  let timer;
-  signal.addEventListener('abort',()=>clearTimeout(timer),{once:true});
-  async function update() {
-    if (gen !== epoch) return;
+  function tokenRow(t) {
+    const row = box('div', 'token-row');
+    const left = box('div', 'token-info');
+    left.append(el('strong', t.name || 'Без имени'), el('small', tokenSummary(t)));
+    const dates = [];
+    if (t.created_at) dates.push('создан ' + new Date(t.created_at).toLocaleDateString('ru'));
+    if (t.expires_at) dates.push('до ' + new Date(t.expires_at).toLocaleString('ru'));
+    if (t.revoked_at) dates.push('отозван ' + new Date(t.revoked_at).toLocaleString('ru'));
+    left.append(el('small', dates.join(' · '), 'muted'));
+    row.append(left);
+    if (!t.revoked_at) {
+      const revoke = button('Отозвать', async () => {
+        if (!confirm('Отозвать ключ «' + (t.name || t.digest.slice(0, 8)) + '»? Клиенты с этим ключом потеряют доступ. Отзыв необратим.')) return;
+        revoke.disabled = true;
+        try {
+          await api('/v3/tokens/' + enc(t.digest), {method: 'DELETE'});
+          await loadTokens();
+          report();
+        } catch (e) {
+          if (e.status !== 404) throw e;
+          await loadTokens();
+        } finally { revoke.disabled = false; }
+      });
+      revoke.classList.add('danger');
+      row.append(revoke);
+    }
+    return row;
+  }
+  async function loadTokens() {
     try {
-      if (document.hidden) return;
-      const d = await api(guest ? '/v3/admin/summary' : '/v3/admin/status');
+      const list = await api('/v3/tokens');
       if (gen !== epoch) return;
-      if (guest && !d.enabled) return showPanel(false);
-      const h = d.host, p = d.product, issues = [];
-      const clock = t => new Date(t*1000).toLocaleTimeString('ru');
-      const percent = n => n == null ? 'Идёт замер' : n.toLocaleString('ru')+' %';
-      if (!p) issues.push('Нет свежих замеров контейнеров. Проверьте сбор статистики.');
-      else {
-        if (!p.api_ok) issues.push('API не прошёл проверку Docker.');
-        if (!p.db_ok) issues.push('PostgreSQL не прошёл проверку Docker.');
-        if (!p.disk_at) issues.push('Не удалось измерить каталоги данных.');
-      }
-      if (!guest) {
-        if (d.rls == null) issues.push('База не ответила. Проверьте PostgreSQL.');
-        else if (!d.rls) issues.push('Проверьте ограничения доступа к строкам базы.');
-        if (d.errors) issues.push('Есть ошибки сервера. Проверьте журнал.');
-      }
-      if (d.disk_free == null) issues.push('Диск недоступен.');
-      else if (d.disk_free < d.disk_total*.1) issues.push('Свободно меньше 10% диска.');
-      if (h && h.available < h.total*.1) issues.push('Доступно меньше 10% памяти сервера.');
-      const health = guest ? null : maintenance(d,metric,issues,history);
-      summary.classList.toggle('warning',!!issues.length);
-      summary.textContent = (issues.join(' ') || 'API и PostgreSQL работают штатно.') +
-        (p ? ' · Проверено в '+clock(p.timestamp) : '');
-      const disk = metric('Диск сервера',sizeText(d.disk_free)+' свободно',
-        d.disk_total ? 'Занято '+sizeText(d.disk_used)+' из '+sizeText(d.disk_total) : '');
-      if (d.disk_total && d.disk_used != null) {
-        const bar = el('progress');
-        bar.max = d.disk_total;
-        bar.value = d.disk_used;
-        bar.setAttribute('aria-label','Занято на диске');
-        disk.append(bar);
-      }
-      const total = p?.disk_at ? p.pg_disk+p.data_disk : null;
-      const ram = metric('Оперативная память',sizeText(p?.ram),p ?
-        'API '+sizeText(p.api_ram)+' · PostgreSQL '+sizeText(p.db_ram) : 'Процесс API '+sizeText(d.rss_bytes));
-      if (p?.peak != null) ram.append(el('small','Пик '+sizeText(p.peak)+' · с '+
-        new Date(p.since*1000).toLocaleString('ru',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})));
-      const used = metric('Данные на диске',sizeText(total),total != null ?
-        'PostgreSQL '+sizeText(p.pg_disk)+' · API '+sizeText(p.data_disk) : '');
-      if (total != null) used.append(el('small','С журналами, без образов и копий · '+clock(p.disk_at)));
-      const cpu = p ? percent(p.cpu) : 'Нет данных';
-      cards.replaceChildren(el('h2','WorldStore'),box('metrics',ram,used,
-        metric('Процессор',cpu,'API и PostgreSQL · доля всех ядер')),
-        el('h2','Сервер'),box('metrics',
-        metric('Оперативная память',sizeText(h?.available)+' доступно',h?'Всего '+sizeText(h.total)+' · подкачка '+sizeText(h.swap):''),
-        disk,metric('Процессор',p ? percent(p.host_cpu) : 'Нет данных','Все процессы сервера')));
-      if (!guest) {
-        cards.prepend(health);
-        cards.append(el('h2','Диагностика'),box('metrics',
-          metric('Отклик PostgreSQL',d.rls==null?'Нет связи':d.db_ms+' мс','База WorldStore '+sizeText(d.db_bytes)+' · подключений '+(d.connections??'—')),
-          metric('95% ответов API в пределах',d.p95_ms==null?'Нет данных':d.p95_ms+' мс','До начала ответа · запросов '+d.requests),
-          metric('Ошибки сервера',String(d.errors),'HTTP 5xx · последние '+d.requests+' запросов')));
-        const names = {start:'Запуск API',failure:'Ошибка сервера',health:'Сбой проверки состояния',denied:'Отказ в доступе',slow:'Медленный ответ',login:'Вход в панель',logout:'Выход из панели',inventory:'Подсчёт вложений'};
-        events.replaceChildren(el('h2','Журнал событий'));
-        Object.assign(names,{issued:'Выдан ключ',revoked:'Отозван ключ',conflict:'Конфликт',missing:'Файл отсутствует',corrupt:'Ошибка хеша'});
-        const all = [...(d.events||[]),...(d.watchdog?.events||[]).map(([t,k])=>[t,notice(k),0,0,'Наблюдатель'])]
-          .sort((a,b)=>b[0]-a[0]);
-        if (!all.length) events.append(el('p',d.events?'Событий пока нет.':'Журнал недоступен.'));
-        else {
-          const table = el('table');
-          const head = table.createTHead().insertRow();
-          for (const t of ['Время','Компонент','Событие','HTTP','Отклик']) head.append(el('th',t));
-          const body = table.createTBody();
-          for (const [ts,kind,code,ms,component] of all) {
-            const row = body.insertRow();
-            for (const value of [new Date(ts*1000).toLocaleString('ru'),component||'API',names[kind]||kind,code||'—',code?ms+' мс':'—'])
-              row.append(el('td',value));
-          }
-          events.append(box('scroll event-list',table));
-        }
-      }
+      const active = list.filter(t => !t.revoked_at);
+      const revoked = list.filter(t => t.revoked_at);
+      tokensList.replaceChildren(...(active.length ? active.map(tokenRow) : [el('small', 'Активных ключей нет.', 'muted')]));
+      revokedList.replaceChildren(...(revoked.length ? revoked.map(tokenRow) : [el('small', 'Отозванных ключей нет.', 'muted')]));
+      revokedDetails.hidden = !revoked.length;
+      keysReload.textContent = 'Обновить список';
     } catch (e) {
       if (gen !== epoch) return;
-      summary.classList.add('warning');
-      summary.textContent = e.status===404 ? 'Обновите сервер для просмотра состояния.' : 'Состояние недоступно. Проверьте подключение и права.';
-      cards.replaceChildren();
-      history.hidden = true;
-      history.querySelector('tbody').replaceChildren();
-      events.replaceChildren();
-      if ([401,403,404].includes(e.status)) { storage.remove(); note.textContent=''; return; }
+      tokensList.replaceChildren(el('small', e.status === 403 ? 'Список ключей доступен только владельцу.' : 'Не удалось загрузить ключи.', 'warning'));
+      revokedDetails.hidden = true;
+    }
+  }
+  loadTokens();
+
+  function taskRow(title, level, status, detail) {
+    const row = box('div', 'task-row');
+    const info = box('div', 'token-info');
+    info.append(el('strong', title), el('small', null, detail));
+    row.append(el('span', level === 'ok' ? 'В норме' : level === 'warn' ? 'Внимание' : 'Сбой', 'badge ' + level), info);
+    return row;
+  }
+
+  function renderMetrics(d) {
+    lastData = d;
+    const p = d.product || {};
+    const h = d.host;
+    const hist = (Array.isArray(d.metrics_history) ? d.metrics_history : [])
+      .map(x => x && Number.isFinite(x.timestamp ?? x.t) ? {...x, t: x.timestamp ?? x.t} : null)
+      .filter(Boolean).sort((a, b) => a.t - b.t);
+    const lastT = hist.length ? hist[hist.length - 1].t : Math.floor(Date.now() / 1000);
+    const from = lastT - period, to = lastT;
+    const points = field => hist.map(x => ({t: x.t, v: x[field]}));
+    const pct = v => v == null || !Number.isFinite(v) ? '—' : v.toLocaleString('ru', {maximumFractionDigits: 1}) + ' %';
+    const ms = v => v == null || !Number.isFinite(v) ? '—' : Math.round(v) + ' мс';
+    const percentValue = v => v == null || !Number.isFinite(v) ? '—' : Math.round(v) + '%';
+    const diskPct = hist.map(x => ({t: x.t, v: (x.disk_used != null && x.disk_total) ? x.disk_used / x.disk_total * 100 : null}));
+
+    drawMetricCard(metricCards.cpu, {
+      value: pct(p.cpu),
+      detail: 'WorldStore ' + pct(p.cpu) + ' · сервер ' + pct(p.host_cpu),
+      series: [{name: 'WorldStore', points: points('cpu')}, {name: 'Сервер', points: points('host_cpu')}],
+      from, to, formatY: percentValue, stats: seriesStats(points('cpu'), from, to, percentValue)
+    });
+    drawMetricCard(metricCards.memory, {
+      value: p.ram != null ? sizeText(p.ram) : '—',
+      detail: 'API ' + sizeText(p.api_ram) + ' · PostgreSQL ' + sizeText(p.db_ram) + (h ? ' · свободно ' + sizeText(h.available) : ''),
+      series: [{name: 'Всего WorldStore', points: points('ram')}, {name: 'PostgreSQL', points: points('db_ram')}, {name: 'API', points: points('api_ram')}],
+      from, to, formatY: sizeText, stats: seriesStats(points('ram'), from, to, sizeText)
+    });
+    drawMetricCard(metricCards.disk, {
+      value: d.disk_free == null ? '—' : sizeText(d.disk_free) + ' свободно',
+      detail: d.disk_total ? 'Занято ' + sizeText(d.disk_used) + ' из ' + sizeText(d.disk_total) : 'Нет данных о диске',
+      series: [{name: 'Занято диска', points: diskPct}],
+      from, to, formatY: percentValue, stats: seriesStats(diskPct, from, to, percentValue)
+    });
+    drawMetricCard(metricCards.api, {
+      value: ms(d.p95_ms),
+      detail: (d.requests || 0) + ' запросов · ' + (d.errors || 0) + ' ошибок 5xx',
+      series: [{name: '95% ответов API', points: points('p95_ms')}],
+      from, to, formatY: v => Math.round(v) + ' мс', stats: seriesStats(points('p95_ms'), from, to, v => Math.round(v) + ' мс')
+    });
+    drawMetricCard(metricCards.db, {
+      value: d.rls == null ? 'Нет связи' : ms(d.db_ms),
+      detail: 'База ' + sizeText(d.db_bytes) + ' · подключений ' + (d.connections ?? '—'),
+      series: [{name: 'Отклик PostgreSQL', points: points('db_ms')}],
+      from, to, formatY: v => Math.round(v) + ' мс', stats: seriesStats(points('db_ms'), from, to, v => Math.round(v) + ' мс')
+    });
+    drawMetricCard(metricCards.errors, {
+      value: String(d.errors ?? 0),
+      detail: 'HTTP 5xx · последние ' + (d.requests || 0) + ' запросов',
+      series: [{name: 'Ошибки 5xx', points: points('errors')}],
+      from, to, formatY: v => String(Math.round(v)), stats: seriesStats(points('errors'), from, to, v => String(Math.round(v)))
+    });
+    metricCards.errors.card.classList.toggle('metric-bad', (d.errors || 0) > 0);
+  }
+
+  function renderVerdict(d) {
+    const h = d.host, p = d.product;
+    const issues = [];
+    const bad = [];
+    const add = (text, level) => { issues.push([text, level]); if (level === 'bad') bad.push(text); };
+    if (!p) add('Нет свежих замеров контейнеров. Проверьте сбор статистики на сервере.', 'warn');
+    else {
+      if (!p.api_ok) add('API не прошёл проверку Docker.', 'bad');
+      if (!p.db_ok) add('PostgreSQL не прошёл проверку Docker.', 'bad');
+      if (!p.disk_at) add('Не удалось измерить каталоги данных.', 'warn');
+    }
+    if (d.rls == null) add('База не ответила. Проверьте PostgreSQL.', 'bad');
+    else if (!d.rls) add('Проверьте ограничения доступа к строкам базы.', 'bad');
+    if (d.errors) add('Есть ошибки сервера. Проверьте события ниже.', 'warn');
+    if (d.disk_free == null) add('Диск недоступен.', 'bad');
+    else if (d.disk_total && d.disk_free < d.disk_total * 0.1) add('Свободно меньше 10% диска.', 'bad');
+    if (h && h.total && h.available < h.total * 0.1) add('Доступно меньше 10% памяти сервера.', 'warn');
+    const w = d.watchdog, i = d.integrity, g = d.growth;
+    if (!w || w.stale) add('Нет свежего отчёта наблюдателя.', 'warn');
+    else {
+      for (const k of w.issues) add(notice(k) + '.', /down|failed|corrupt|missing|critical/.test(k) ? 'bad' : 'warn');
+      if (w.state === 'critical') add('Наблюдатель сообщает о сбое.', 'bad');
+      else if (w.state === 'warning' && !w.issues.length) add('Наблюдатель сообщает о предупреждении.', 'warn');
+    }
+    if (!i || i.stale) add('Нет свежей проверки целостности.', 'warn');
+    else if (i.last_failed || i.missing || i.corrupt || i.errors) {
+      const failed = i.missing || i.corrupt || i.errors;
+      add('Целостность файлов: ' + [i.missing && ('отсутствуют ' + i.missing), i.corrupt && ('повреждены ' + i.corrupt), i.errors && ('ошибок ' + i.errors)].filter(Boolean).join(', ') + '.', failed ? 'bad' : 'warn');
+    }
+    if (!g || g.stale) add('Нет свежей статистики роста.', 'warn');
+    const level = bad.length ? 'bad' : issues.length ? 'warn' : 'ok';
+    const checked = p ? ' · Проверено в ' + new Date(p.timestamp * 1000).toLocaleTimeString('ru') : '';
+    verdict.className = 'state-verdict ' + level;
+    verdict.replaceChildren(
+      el('strong', level === 'ok' ? '● Всё в порядке' : level === 'bad' ? '! Есть сбой: ' + bad.length : '! Требует внимания: ' + issues.length),
+      el('small', (level === 'ok' ? 'API и PostgreSQL работают штатно.' : 'Ниже — что проверить в первую очередь.') + checked),
+      issueList);
+    issueList.replaceChildren(...issues.map(([text, lvl]) => {
+      const li = el('li', text);
+      li.className = lvl;
+      return li;
+    }));
+    issueList.hidden = !issues.length;
+  }
+
+  function renderMaintenance(d) {
+    const w = d.watchdog, i = d.integrity, g = d.growth;
+    const age = t => t ? Math.max(0, Math.round(Date.now() / 1000 - t)) + ' с назад' : 'нет данных';
+    const wLevel = !w || w.stale ? 'warn' : w.state === 'ok' ? 'ok' : w.state === 'critical' ? 'bad' : 'warn';
+    const wDetail = !w ? 'Отчёт ещё не поступал.' : (w.stale ? 'Отчёт устарел (' + age(w.timestamp) + '). ' : 'Обновлён ' + age(w.timestamp) + '. ') +
+      'Перезапусков за 30 дней: ' + (w.restarts_30d ?? '—') + ' · сертификат: ' + (w.cert_days == null ? '—' : w.cert_days + ' дн.');
+    const failed = i && (i.last_failed || i.missing || i.corrupt || i.errors);
+    const iLevel = !i || i.stale ? 'warn' : failed ? 'bad' : 'ok';
+    const iDetail = !i || i.stale ? 'Свежего отчёта проверки нет.' :
+      'Проверено ' + i.checked + ' из ' + i.total + ' · отсутствуют ' + i.missing + ' · повреждены ' + i.corrupt + ' · ошибок ' + i.errors +
+      ' · последний полный обход: ' + (i.last_complete ? new Date(i.last_complete * 1000).toLocaleString('ru') : 'не завершён') +
+      ' · без ссылок: ' + sizeText(i.unlinked_bytes);
+    const gLevel = !g || g.stale ? 'warn' : 'ok';
+    const delta = n => n == null ? '—' : (n < 0 ? '−' : n > 0 ? '+' : '') + sizeText(Math.abs(n));
+    const gDetail = !g ? 'Отчёт ещё не поступал.' : (g.stale ? 'Отчёт устарел. ' : 'Обновлён ' + age(g.timestamp) + '. ') +
+      'За сутки: ' + delta(g.daily) + ' · за 30 дней: ' + delta(g.monthly) + ' · до заполнения: ' + (g.stale || g.days_left == null ? 'нет прогноза' : g.days_left + ' дн.');
+    maintenanceHost.replaceChildren(
+      taskRow('Наблюдатель', wLevel, wLevel === 'ok' ? 'В норме' : wLevel === 'warn' ? 'Внимание' : 'Сбой', wDetail),
+      taskRow('Целостность файлов', iLevel, iLevel === 'ok' ? 'В норме' : iLevel === 'warn' ? 'Внимание' : 'Сбой', iDetail),
+      taskRow('Прогноз роста', gLevel, gLevel === 'ok' ? 'В норме' : 'Внимание', gDetail));
+  }
+
+  function renderGrowth(d) {
+    const g = d.growth;
+    const rows = ((g && Array.isArray(g.history)) ? g.history : []).filter(r => r && Number.isFinite(r.timestamp)).sort((a, b) => a.timestamp - b.timestamp);
+    const delta = n => n == null ? '—' : (n < 0 ? '−' : n > 0 ? '+' : '') + sizeText(Math.abs(n));
+    growthMeta.textContent = !g ? 'Отчёт о росте ещё не поступал.' :
+      'С предыдущего дня: ' + delta(g.daily) + ' · за 30 дней: ' + delta(g.monthly) + ' · прогноз заполнения: ' +
+      (g.stale || g.days_left == null ? 'нет данных' : g.days_left + ' дн. (оценка)');
+    growthStale.hidden = !(g && g.stale);
+    growthStale.textContent = 'Отчёт о росте устарел — данные ниже могут быть неполными.';
+    if (rows.length) {
+      const from = rows[0].timestamp, to = rows[rows.length - 1].timestamp;
+      const dataPts = rows.map(r => ({t: r.timestamp, v: (r.pg || 0) + (r.data || 0)}));
+      const chart = lineChart([{name: 'Занято базой и файлами', points: dataPts}], Math.min(from, to - 86400), Math.max(to, from + 86400), sizeText, 150, 3 * 86400);
+      growthChartHost.replaceChildren(chart.node);
+      if (chart.count < 2) growthChartHost.append(el('small', 'Нужно минимум два суточных замера для графика.', 'chart-note'));
+    } else {
+      growthChartHost.replaceChildren(el('small', 'Суточных замеров пока нет. Они появляются после отчёта наблюдателя.', 'muted'));
+    }
+    growthBody.replaceChildren();
+    for (const r of [...rows].reverse()) {
+      const tr = growthBody.insertRow();
+      for (const value of [new Date(r.timestamp * 1000).toLocaleString('ru'), sizeText(r.pg), sizeText(r.data), sizeText(r.free), sizeText(r.ram), (r.cpu ?? '—') + ' %'])
+        tr.append(el('td', value));
+    }
+    growthDetails.hidden = !rows.length;
+  }
+
+  function renderStorage(d) {
+    const list = Array.isArray(d.records_by_kind) ? d.records_by_kind : null;
+    if (!list) {
+      storageCounts.replaceChildren(el('small', 'Сводка по разделам сейчас недоступна.', 'warning'));
+      return;
+    }
+    const total = list.reduce((sum, item) => sum + item.count, 0);
+    const chips = list.slice().sort((a, b) => b.count - a.count).map(item => el('span', item.namespace + ' / ' + (kinds[item.kind] || item.kind) + ' · ' + item.count, 'chip'));
+    storageCounts.replaceChildren(el('span', 'живых записей: ' + total, 'chip'), ...chips);
+  }
+
+  function renderEvents(d) {
+    const names = Object.assign({start: 'Запуск API', failure: 'Ошибка сервера', health: 'Сбой проверки состояния',
+      denied: 'Отказ в доступе', slow: 'Медленный ответ', login: 'Вход в панель', logout: 'Выход из панели',
+      inventory: 'Подсчёт вложений', issued: 'Выдан ключ', revoked: 'Отозван ключ', conflict: 'Конфликт',
+      missing: 'Файл отсутствует', corrupt: 'Ошибка хеша'}, {});
+    for (const [k, v] of Object.entries(names)) notices[k] = notices[k] || v;
+    const rows = [];
+    for (const [ts, kind, code, ms, component] of (d.events || [])) {
+      rows.push({ts, kind, code, ms, component: component || 'API', label: eventLabel(kind), level: levelForKind(kind)});
+    }
+    for (const [ts, kind] of ((d.watchdog && d.watchdog.events) || [])) {
+      rows.push({ts, kind, code: 0, ms: 0, component: 'Наблюдатель', label: eventLabel(kind), level: levelForKind(kind)});
+    }
+    rows.sort((a, b) => b.ts - a.ts);
+    eventsCache = rows;
+    const counts = {
+      all: rows.length,
+      important: rows.filter(r => r.level !== 'info').length,
+      bad: rows.filter(r => r.level === 'bad').length
+    };
+    if (eventFilter == null) eventFilter = counts.important ? 'important' : 'all';
+    for (const [key, text] of eventFilterDefs) {
+      const b = eventFilterButtons.find(node => node.dataset.filter === key);
+      b.textContent = text + ' · ' + counts[key];
+      const active = eventFilter === key;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    eventsCount.textContent = 'последние ' + rows.length + ' событий';
+    const shown = rows.filter(r => eventFilter === 'all' ? true : eventFilter === 'bad' ? r.level === 'bad' : r.level !== 'info');
+    const signature = JSON.stringify([eventFilter, shown.map(r => [r.ts, r.kind, r.code, r.ms, r.component])]);
+    if (signature === eventsSignature) return;
+    eventsSignature = signature;
+    const scrollTop = eventsList.scrollTop;
+    if (!shown.length) {
+      eventsList.replaceChildren(el('small', rows.length ? 'Событий выбранной важности нет.' : (d.events ? 'Событий пока нет.' : 'Журнал событий недоступен.'), 'muted'));
+      return;
+    }
+    eventsList.replaceChildren(...shown.map(r => {
+      const row = box('div', 'event-row');
+      const badge = el('span', r.level === 'bad' ? 'Сбой' : r.level === 'warn' ? 'Внимание' : 'Инфо', 'badge ' + (r.level === 'bad' ? 'bad' : r.level === 'warn' ? 'warn' : 'info'));
+      const info = box('div', 'event-info', el('strong', r.label),
+        el('small', new Date(r.ts * 1000).toLocaleString('ru') + ' · ' + r.component + (r.code ? ' · HTTP ' + r.code : '') + (r.code ? ' · ' + r.ms + ' мс' : '')));
+      row.append(badge, info);
+      return row;
+    }));
+    eventsList.scrollTop = scrollTop;
+  }
+
+  let timer;
+  let failures = 0;
+  let busy = false;
+  let stopped = false;
+  signal.addEventListener('abort', () => clearTimeout(timer), {once: true});
+  const onVisible = () => {
+    if (!document.hidden && panelConnected() && !busy) { clearTimeout(timer); update(); }
+  };
+  document.addEventListener('visibilitychange', onVisible);
+  signal.addEventListener('abort', () => document.removeEventListener('visibilitychange', onVisible), {once: true});
+  function panelConnected() { return verdict.isConnected; }
+
+  async function update() {
+    if (gen !== epoch || busy) return;
+    busy = true;
+    try {
+      if (document.hidden) return;
+      const d = await api('/v3/admin/status');
+      if (gen !== epoch) return;
+      failures = 0;
+      renderVerdict(d);
+      renderMetrics(d);
+      renderMaintenance(d);
+      renderGrowth(d);
+      renderStorage(d);
+      renderEvents(d);
+    } catch (e) {
+      if (gen !== epoch) return;
+      failures++;
+      const denied = [401, 403].includes(e.status);
+      verdict.className = 'state-verdict bad';
+      verdict.replaceChildren(el('strong', '! Состояние недоступно'),
+        el('small', denied ? 'Доступ к состоянию закрыт. Войдите заново ключом владельца.' :
+          e.status === 404 ? 'Обновите сервер для просмотра состояния.' : 'Проверьте подключение и права. Повторная попытка…'),
+        issueList);
+      issueList.replaceChildren();
+      issueList.hidden = true;
+      if (denied) stopped = true;
+      if (stopped) return;
     } finally {
-      if (gen === epoch && panel.isConnected) timer = setTimeout(update,guest ? 60000 : 30000);
+      busy = false;
+      if (!stopped && gen === epoch && panelConnected()) {
+        const delay = failures ? Math.min(60000, 10000 * 2 ** failures) : 10000;
+        timer = setTimeout(update, delay);
+      }
     }
   }
   await update();
 }
+
+function pageValue(next) {
+  return next === 'admin' ? 'state' : next;
+}
+function pageUrl(next) {
+  const url = new URL(location.href);
+  if (url.pathname === '/admin') url.pathname = '/';
+  const value = pageValue(next);
+  if (!value || value === 'feed') url.searchParams.delete('page');
+  else url.searchParams.set('page', value);
+  return url.pathname + url.search;
+}
+function allowedPage(next) {
+  if (!next || !pages.some(b => b.dataset.page === next)) return false;
+  if (next === 'admin') return !!user?.owner;
+  if (user?.legacy) return ['feed', 'journal', 'vault'].includes(next);
+  if (next === 'archive') return !!user?.owner || (user?.read || []).includes('legacy');
+  return true;
+}
+
 async function navigate(next, focus) {
   clear();
   page = next;
+  history.replaceState({page: next}, '', pageUrl(next));
   const gen = epoch;
   const normal = !['journal','vault','admin'].includes(page);
   const kind = ['feed','archive'].includes(page) ? undefined : page;
@@ -670,11 +1093,29 @@ async function connect() {
   $('who').textContent = user.name;
   $('login').hidden = true;
   $('workspace').hidden = $('logout').hidden = false;
-  return navigate('feed');
+  const requested = new URLSearchParams(location.search).get('page');
+  const initial = requested === 'state' || location.pathname === '/admin' ? 'admin' : requested;
+  if (initial === 'admin' && !user.owner) {
+    await navigate('feed');
+    report(Error('Раздел «Состояние» доступен только владельцу.'));
+    return;
+  }
+  return navigate(allowedPage(initial) ? initial : 'feed');
 }
 pages.forEach((b,i)=>{
-  b.dataset.icon = ['☷','▤','▦','▱','▥','◷','◇','◉'][i];
-  b.onclick = ()=>{ if (user) { $('q').value=''; run(()=>navigate(b.dataset.page)); } };
+  b.dataset.icon = ['◉','☷','▤','▦','▱','▥','◷','◇'][i];
+  b.onclick = ()=>{
+    if (!user) return;
+    $('q').value = '';
+    history.pushState({page: b.dataset.page}, '', pageUrl(b.dataset.page));
+    run(()=>navigate(b.dataset.page));
+  };
+});
+window.addEventListener('popstate', () => {
+  if (!user) return;
+  const requested = new URLSearchParams(location.search).get('page');
+  const next = requested === 'state' ? 'admin' : requested;
+  run(()=>navigate(allowedPage(next) ? next : 'feed'));
 });
 $('filters').onsubmit = e=>{ e.preventDefault(); run(()=>navigate(page)); };
 $('refresh').onclick = ()=>run(()=>navigate(page));
