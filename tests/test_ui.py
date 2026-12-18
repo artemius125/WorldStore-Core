@@ -22,14 +22,173 @@ def test_ui_static():
     assert "frame-ancestors 'none'" in panel.headers["content-security-policy"]
     index = http.get("/")
     assert index.status_code == 200 and 'lang="ru"' in index.text
-    assert "frame-ancestors 'none'" in index.headers["content-security-policy"]
-    for name in ("app.js", "app.css", "secrets.js"):
+    assert "/ui/app.js" in index.text and "/ui/app.css" in index.text
+    assert "<script>" not in index.text and "style=" not in index.text
+    csp = index.headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in csp
+    assert "script-src 'self'" in csp and "style-src 'self'" in csp
+    assert "unsafe-inline" not in csp and "unsafe-eval" not in csp
+    assert "img-src 'self' data: blob:" in csp
+    for name in ("app.js", "app.css", "favicon.svg", "secrets.js"):
         response = http.get("/ui/" + name)
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-store"
+    assert http.get("/ui/favicon.svg").headers["content-type"].startswith("image/svg+xml")
     assert http.get("/ui/ui.py").status_code == 404
     assert http.get("/ui/%2e%2e%2fauth.py").status_code == 404
     assert http.post("/v3/ui/feed", json={}).status_code == 401
+    assert http.get("/v3/ui/catalog").status_code == 401
+    assert http.get("/v3/ui/records").status_code == 401
+    assert http.get("/v3/ui/record/doc.demo").status_code == 401
+
+
+def test_human_library_filters_ontology_instances(monkeypatch):
+    from contextlib import contextmanager
+
+    http = client()
+    actor = {"actor": object()}
+    http.app.dependency_overrides[ui.principal] = lambda: actor
+    ontology_type = {
+        "id": "ontology.type.document", "namespace": "ontology", "kind": "ontology.type",
+        "data": {
+            "name": "Document", "usage": "active", "storage_kind": "Document",
+            "storage_namespace": "documents", "title_ru": "Документ",
+        },
+    }
+    bank_type = {
+        "id": "ontology.type.bank_expense_export", "namespace": "ontology", "kind": "ontology.type",
+        "data": {
+            "name": "BankExpenseExport", "usage": "active", "storage_kind": "BankExpenseExport",
+            "storage_namespace": "documents", "title_ru": "Выгрузка банковских расходов",
+        },
+    }
+    document = {
+        "id": "doc.demo", "namespace": "documents", "kind": "Document", "seq": 10,
+        "title": "Документ", "body": "Описание",
+        "data": {
+            "title_ru": "Паспорт", "doc_type_label": "Паспорт", "summary": "Краткое описание",
+            "page_count": 2, "notes": "Заметка", "source_folder": "private/path",
+            "ontology_version": "0.1",
+            "fields": {
+                "number": "0042", "issued_on": "2022-07-31", "insurer_phone": "8-800-1002-102",
+                "sha256": "leaked", "source_folder": "hidden/path", "source_pages": [1, 2],
+            },
+            "attachments": [{
+                "file_id": "doc.demo.scan.01", "title": "scan.png", "bytes": 123,
+                "sha256": "a" * 64, "source_relative_path": "private/scan.png", "order": 1,
+                "role": "scan",
+            }, {
+                "file_id": "doc.demo.scan.02", "bytes": 10, "order": 2,
+                "role": "scan", "source_relative_path": "private/untitled.png",
+            }],
+        },
+    }
+    bank = {
+        "id": "expense.demo", "namespace": "documents", "kind": "BankExpenseExport", "seq": 11,
+        "title": "Выгрузка", "body": "CSV за год",
+        "data": {
+            "title_ru": "Выгрузка Сбер 2022", "bank": "Сбер", "year": 2022, "file_count": 1,
+            "ontology_version": "0.1",
+            "attachments": [{
+                "file_id": "expense.demo.09", "title": "September.csv", "bytes": 50,
+                "month": 9, "order": 1, "sha256": "b" * 64, "source_relative_path": "private/sep.csv",
+            }],
+        },
+    }
+    risky_type = {
+        "id": "ontology.type.risky", "namespace": "ontology", "kind": "ontology.type",
+        "data": {
+            "name": "Risky", "usage": "active", "storage_kind": "link",
+            "storage_namespace": "documents",
+        },
+    }
+    other_namespace = {
+        "id": "ontology.type.elsewhere", "namespace": "elsewhere", "kind": "ontology.type",
+        "data": {
+            "name": "Elsewhere", "usage": "active", "storage_kind": "Document",
+            "storage_namespace": "documents",
+        },
+    }
+    missing_namespace = {
+        "id": "ontology.type.nospace", "namespace": "ontology", "kind": "ontology.type",
+        "data": {"name": "NoSpace", "usage": "active", "storage_kind": "Document"},
+    }
+    duplicate_a = {
+        "id": "ontology.type.dup_a", "namespace": "ontology", "kind": "ontology.type",
+        "data": {"name": "Duplicate", "usage": "active", "storage_kind": "Foo", "storage_namespace": "documents"},
+    }
+    duplicate_b = {
+        "id": "ontology.type.dup_b", "namespace": "ontology", "kind": "ontology.type",
+        "data": {"name": "Duplicate", "usage": "active", "storage_kind": "Bar", "storage_namespace": "documents"},
+    }
+    hidden = [
+        {"id": "link.demo", "namespace": "documents", "kind": "link", "seq": 12, "data": {}},
+        {"id": "file.demo", "namespace": "documents", "kind": "file", "seq": 13, "data": {}},
+        {"id": "journal.demo", "namespace": "journal", "kind": "journal.source", "seq": 14, "data": {}},
+        {"id": "legacy.demo", "namespace": "legacy", "kind": "note", "seq": 15, "data": {}},
+    ]
+
+    def fake_search(conn, actor_, *, namespace=None, kind=None, limit=100, after=""):
+        rows = {
+            "ontology.type": [
+                ontology_type, bank_type, risky_type, other_namespace,
+                missing_namespace, duplicate_a, duplicate_b,
+            ],
+            "Document": [document],
+            "BankExpenseExport": [bank],
+            "link": hidden[:1],
+            "file": hidden[1:2],
+        }.get(kind, [])
+        if namespace is not None:
+            rows = [row for row in rows if row["namespace"] == namespace]
+        return [row for row in rows if not after or row["id"] > after][:limit]
+
+    @contextmanager
+    def transaction(user):
+        assert user is actor
+        yield object()
+
+    monkeypatch.setattr(ui.core, "search", fake_search)
+    monkeypatch.setattr(ui, "transaction", transaction)
+    catalog = http.get("/v3/ui/catalog").json()["sections"]
+    assert [(item["key"], item["title"], item["count"]) for item in catalog] == [
+        ("Document", "Документы", 1), ("BankExpenseExport", "Банковские выгрузки", 1),
+    ]
+    response = http.get("/v3/ui/records", params={"type": "Document"}).json()
+    assert [item["title"] for item in response["items"]] == ["Паспорт"]
+    item = response["items"][0]
+    assert item["layout"] == "document" and item["fields"]["number"] == "0042"
+    assert "sha256" not in item["fields"] and "source_folder" not in item["fields"]
+    assert "source_pages" not in item["fields"]
+    assert item["attachments"] == [
+        {"id": "doc.demo.scan.01", "title": "scan.png", "bytes": 123, "order": 1},
+        {"id": "doc.demo.scan.02", "title": "Файл", "bytes": 10, "order": 2},
+    ]
+    text = str(response)
+    for leaked in ("sha256", "private/scan.png", "private/untitled.png", "source_folder", "role", "leaked"):
+        assert leaked not in text
+    found = http.get("/v3/ui/records", params={"q": "31.07.2022"}).json()["items"]
+    assert [item["ref"] for item in found] == ["doc.demo"]
+    found_by_phone = http.get("/v3/ui/records", params={"q": "88001002102"}).json()["items"]
+    assert [item["ref"] for item in found_by_phone] == ["doc.demo"]
+    found_bank = http.get("/v3/ui/records", params={"q": "сбер 2022"}).json()["items"]
+    assert [item["ref"] for item in found_bank] == ["expense.demo"]
+    assert http.get("/v3/ui/records", params={"q": "leaked"}).json()["items"] == []
+    assert http.get("/v3/ui/records", params={"type": "Missing"}).status_code == 404
+    assert http.get("/v3/ui/records", params={"type": "Risky"}).status_code == 404
+    for hidden_type in ("Elsewhere", "NoSpace", "Duplicate"):
+        assert http.get("/v3/ui/records", params={"type": hidden_type}).status_code == 404
+        assert all(section["key"] != hidden_type for section in catalog)
+    assert all(item["ref"] not in {"link.demo", "file.demo", "journal.demo", "legacy.demo"}
+               for item in http.get("/v3/ui/records").json()["items"])
+    monkeypatch.setattr(ui, "core", ui.core)
+    def fake_read(conn, actor_, ref):
+        return {"doc.demo": document, "link.demo": hidden[0]}.get(ref)
+    monkeypatch.setattr(ui.core, "read", fake_read)
+    assert http.get("/v3/ui/record/link.demo").status_code == 404
+    one = http.get("/v3/ui/record/doc.demo")
+    assert one.status_code == 200 and one.json()["item"]["title"] == "Паспорт"
+    assert http.get("/v3/ui/record/missing").status_code == 404
 
 
 def test_ui_feed(monkeypatch):

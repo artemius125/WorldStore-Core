@@ -13,7 +13,7 @@
 
 | Запрос | Где начать | Что проверить |
 |---|---|---|
-| Новый способ показать записи | [Веб-клиент](../ws/static/), [выдача ленты](../ws/ui.py), [запуск на компьютере](../client/desktop.cjs) | `tests/test_ui.py`, узкое окно, вход ограниченного читателя, выход. Если добавили маршрут, проверьте разрешённые пути локального клиента |
+| Новый способ показать записи | [Исходники веб-клиента](../web/), [сборка](../ws/static/), [человеческие маршруты](../ws/ui.py) | `tests/test_ui.py`, `cd web && npm run check && npm run build`, узкое окно 390px/1280px, вход ограниченного читателя, выход, отсутствие ошибок CSP. Если добавили маршрут, проверьте разрешённые пути существующего локального прокси |
 | Новая команда агента | [Инструменты MCP](../client/mcp/tools.mjs), [HTTP API](api.md) | [Тест коннектора](../client/mcp/mcp.test.mjs), вызов на тестовом сервере, ошибки доступа и ограничение размера ответа. Обновите [инструкции агенту](../skills/worldstore/SKILL.md) |
 | Выборка по времени, таблица или поиск | [Временной срез](../ws/timeline.py), [таблицы](../ws/tables.py), [поиск](../ws/search.py) | `tests/test_timeline.py`, `tests/test_tables.py`. Проверьте границы интервала, несколько страниц, скрытые записи и устаревшие версии |
 | Права, запись, файлы и история | [Вход в API](../ws/main.py), [права](../ws/auth.py), [ядро](../ws/core.py), [файлы](../ws/files.py), [SQL](../ws/sql/) | `tests/test_core.py`, `tests/test_api.py`, `tests/test_acceptance.py` под ограниченной ролью |
@@ -53,7 +53,7 @@ python -B -m pytest -p no:cacheprovider -q tests/test_timeline.py::test_bad_quer
 python -B -m pytest -p no:cacheprovider -q -rs
 node --test client/mcp/mcp.test.mjs
 node --check client/desktop.cjs
-node --check ws/static/app.js
+(cd web && npm run check && npm run build)
 git diff --check
 git status -sb
 ```

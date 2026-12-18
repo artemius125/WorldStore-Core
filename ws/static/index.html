@@ -1,28 +1,15 @@
 <!doctype html>
-<html lang="ru"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WorldStore · Хранилище</title><link rel="stylesheet" href="/ui/app.css">
-<script defer src="/ui/secrets.js"></script><script defer src="/ui/app.js"></script>
-</head><body>
-<aside><header><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 9 16 2 30 9 16 16Z M2 16 16 23 30 16 M2 23 16 30 30 23"/></svg>WorldStore <small>3</small></header>
-<nav>
-<button data-page="admin" hidden>Состояние</button><button data-page="feed">Лента</button><button data-page="note">Заметки</button>
-<button data-page="ws.table">Таблицы</button><button data-page="file">Файлы</button>
-<button data-page="archive">Архив</button><button data-page="journal">Журнал</button><button data-page="vault">Сейф</button>
-</nav>
-<footer><span id="who"></span><button id="logout">Выйти</button></footer></aside>
-<main>
-<section id="login" hidden><form id="auth" class="stack card"><h1>Вход в WorldStore</h1>
-<label>Ключ доступа<input type="password" id="token" autocomplete="off" required></label>
-<button class="primary">Подключиться</button></form></section>
-<section id="workspace" hidden>
-<div class="row heading"><h1 id="title"></h1><button id="refresh" title="Обновить" aria-label="Обновить">↻</button>
-<button class="primary" id="create">＋ Заметка</button></div>
-<form id="filters" class="row"><input type="search" id="q" placeholder="Поиск по хранилищу" aria-label="Поиск" maxlength="500"><input id="ns" placeholder="Пространство" aria-label="Пространство" list="spaces"><datalist id="spaces"></datalist><button>Найти</button></form>
-<div id="split"><div id="list"></div><article id="detail"></article></div>
-<div id="special"></div></section>
-<p id="status" role="alert" hidden></p>
-</main>
-<dialog><form id="editor" class="stack"><div class="row"><h2 id="caption"></h2><button id="close" type="button" aria-label="Закрыть">×</button></div>
-<div id="fields" class="stack"></div><p role="alert" id="error"></p><button class="primary" id="save">Сохранить</button></form></dialog>
-</body></html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f8fafc" />
+    <link rel="icon" type="image/svg+xml" href="/ui/favicon.svg" />
+    <title>WorldStore · Хранилище</title>
+    <script type="module" crossorigin src="/ui/app.js"></script>
+    <link rel="stylesheet" crossorigin href="/ui/app.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>
