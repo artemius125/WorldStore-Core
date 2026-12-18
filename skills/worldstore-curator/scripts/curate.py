@@ -17,6 +17,8 @@ import urllib.request
 from collections import Counter, defaultdict
 
 RELATIONS = ("includes", "instance_of", "has_attachment")
+SCOPED_NAMESPACES = ("ontology", "documents")
+CORE_KINDS = {"link", "file", "ws.table", "ws.row", "ws.view"}
 RECORD_FIELDS = ("body", "data", "provenance", "metadata", "external_ids",
                  "valid_from", "valid_to", "event_at", "source_id", "target_id")
 
@@ -90,24 +92,34 @@ def load_config(args):
     return Client(url, token_file, ca_file)
 
 
+def plain_client(args):
+    client = load_config(args)
+    me = client.get("/v3/me")
+    if not me.get("owner"):
+        raise SystemExit("Full-access owner token is required for the curator skill")
+    return client
+
+
 def snapshot(client):
     return client.get("/v3/snapshot")["seq"]
 
 
 def fetch_live(client, at=None):
-    after = ""
+    """Read only the ontology/documents projection; never pull journal bodies."""
     items = []
-    while True:
-        params = {"limit": 500}
-        if at is not None:
-            params["at"] = at
-        if after:
-            params["after"] = after
-        page = client.get("/v3/records?" + urllib.parse.urlencode(params))["items"]
-        items.extend(page)
-        if len(page) < 500:
-            break
-        after = page[-1]["id"]
+    for namespace in SCOPED_NAMESPACES:
+        after = ""
+        while True:
+            params = {"limit": 500, "namespace": namespace}
+            if at is not None:
+                params["at"] = at
+            if after:
+                params["after"] = after
+            page = client.get("/v3/records?" + urllib.parse.urlencode(params))["items"]
+            items.extend(page)
+            if len(page) < 500:
+                break
+            after = page[-1]["id"]
     return items
 
 
@@ -148,14 +160,78 @@ def build_plan(items):
     expected = {}
     expected_keys = {}
 
+    # Ontology-defined link relations and namespace map.
+    link_type_defs = {}
+    for item in items:
+        if item.get("kind") != "ontology.link_type":
+            continue
+        data = item.get("data") or {}
+        name = data.get("name")
+        if not name:
+            problems.append(["link_type_without_name", item["id"]])
+            continue
+        if name in link_type_defs:
+            problems.append(["duplicate_link_type", name])
+            continue
+        link_type_defs[name] = item
+        if data.get("usage") not in (None, "active"):
+            warnings["inactive_link_type"] += 1
+        if item["id"] != f"ontology.link_type.{name}":
+            warnings["link_type_id_nonstandard"] += 1
+        for side in ("source", "target"):
+            rule = data.get(side)
+            valid = (isinstance(rule, dict)
+                     and isinstance(rule.get("kinds"), list) and bool(rule["kinds"])
+                     and isinstance(rule.get("namespaces"), list) and bool(rule["namespaces"])
+                     and all(isinstance(v, str) and v for v in rule["kinds"])
+                     and all(isinstance(v, str) and v for v in rule["namespaces"]))
+            if not valid:
+                problems.append(["malformed_link_type_rule", name, side])
+
+    namespace_defs = {}
+    for item in items:
+        if item.get("kind") != "ontology.namespace":
+            continue
+        name = (item.get("data") or {}).get("name")
+        if not name:
+            problems.append(["namespace_without_name", item["id"]])
+            continue
+        if name in namespace_defs:
+            problems.append(["duplicate_namespace_definition", name])
+            continue
+        namespace_defs[name] = item
+
+    def endpoint_allowed(link_type, side, record):
+        rule = (link_type.get("data") or {}).get(side) or {}
+        kinds = rule.get("kinds") or []
+        namespaces = rule.get("namespaces") or []
+        kind_ok = "*" in kinds or record.get("kind") in kinds
+        namespace_ok = "*" in namespaces or record.get("namespace") in namespaces
+        return kind_ok and namespace_ok
+
+    def is_curated(link):
+        provenance = link.get("provenance") or {}
+        return provenance.get("kind") == "curation" and provenance.get("rule") == "worldstore-curator-v1"
+
     def add(op):
-        key = (op["source_id"], op["target_id"], op["data"]["relation"])
+        relation = op["data"]["relation"]
+        key = (op["source_id"], op["target_id"], relation)
+        if relation not in link_type_defs:
+            problems.append(["undefined_link_type", relation])
         if key in expected_keys and expected_keys[key] != op["id"]:
-            problems.append(["duplicate_expected_relation", key[0], key[2], key[1]])
+            problems.append(["duplicate_expected_relation", key[0], relation, key[1]])
             return
         if op["id"] in expected and expected[op["id"]]["source_id"] != op["source_id"]:
             problems.append(["link_id_collision", op["id"]])
             return
+        source_item = byid.get(op["source_id"])
+        target_item = byid.get(op["target_id"])
+        if relation in link_type_defs and source_item and target_item:
+            link_type = link_type_defs[relation]
+            if not endpoint_allowed(link_type, "source", source_item):
+                problems.append(["link_type_source_not_allowed", relation, op["source_id"]])
+            if not endpoint_allowed(link_type, "target", target_item):
+                problems.append(["link_type_target_not_allowed", relation, op["target_id"]])
         expected_keys[key] = op["id"]
         expected[op["id"]] = op
 
@@ -182,11 +258,40 @@ def build_plan(items):
         elif kind == "ontology.type":
             type_defs.append(item)
 
+    # Registry checks: unregistered namespaces are warnings, not a write blocker.
+    unregistered_namespaces = Counter()
+    for item in items:
+        ns = item.get("namespace")
+        if ns not in namespace_defs:
+            unregistered_namespaces[ns] += 1
+    for ns, count in unregistered_namespaces.items():
+        warnings[f"unregistered_namespace:{ns}"] += count
+
     type_index = defaultdict(list)
+    managed_namespaces = set()
     for t in type_defs:
         d = t.get("data") or {}
+        if d.get("storage_namespace"):
+            managed_namespaces.add(d["storage_namespace"])
         if d.get("storage_namespace") and d.get("storage_kind"):
             type_index[(d["storage_namespace"], d["storage_kind"])].append(t)
+        field_names = {f.get("name") for f in (d.get("fields") or []) if isinstance(f, dict)}
+        if "ontology_version" not in field_names:
+            warnings["type_without_ontology_version_field"] += 1
+
+    # Unknown kinds in ontology-managed namespaces.
+    known_kinds_by_ns = defaultdict(set)
+    for (ns, kind) in type_index:
+        known_kinds_by_ns[ns].add(kind)
+    for ns in managed_namespaces:
+        known_kinds_by_ns[ns] |= CORE_KINDS
+    unknown_kinds = Counter()
+    for item in items:
+        ns = item.get("namespace")
+        if ns in managed_namespaces and item.get("kind") not in known_kinds_by_ns[ns]:
+            unknown_kinds[(ns, str(item.get("kind")))] += 1
+    for (ns, kind), count in unknown_kinds.items():
+        warnings[f"unknown_kind:{ns}/{kind}"] += count
 
     # Check declared fields and required fields for ontology instances.
     declared_unknown = defaultdict(Counter)
@@ -258,6 +363,7 @@ def build_plan(items):
     # Existing link records: index, duplicates, stale, broken.
     existing_by_key = {}
     duplicates = []
+    foreign_links = []
     existing_count = 0
     existing_relations = Counter()
     existing_links = [item for item in items if item.get("kind") == "link"]
@@ -269,10 +375,35 @@ def build_plan(items):
         if not all(key):
             problems.append(["malformed_link", link["id"]])
             continue
-        if not link.get("source_id") or link.get("source_id") not in byid:
+        source_item = byid.get(link.get("source_id"))
+        target_item = byid.get(link.get("target_id"))
+        if not source_item:
             problems.append(["link_missing_source", link["id"], link.get("source_id")])
-        if not link.get("target_id") or link.get("target_id") not in byid:
+        if not target_item:
             problems.append(["link_missing_target", link["id"], link.get("target_id")])
+        curated = is_curated(link)
+        if source_item and link.get("namespace") != source_item.get("namespace"):
+            if curated:
+                problems.append(["curator_link_namespace_mismatch", link["id"], link.get("namespace")])
+            else:
+                warnings["link_namespace_differs_from_source"] += 1
+        if relation not in link_type_defs:
+            if curated:
+                problems.append(["unknown_link_relation", link["id"], relation])
+            else:
+                warnings["unregistered_link_relation"] += 1
+        elif source_item and target_item:
+            link_type = link_type_defs[relation]
+            if not endpoint_allowed(link_type, "source", source_item):
+                if curated:
+                    problems.append(["link_source_not_allowed", link["id"], relation])
+                else:
+                    warnings["link_source_not_allowed"] += 1
+            if not endpoint_allowed(link_type, "target", target_item):
+                if curated:
+                    problems.append(["link_target_not_allowed", link["id"], relation])
+                else:
+                    warnings["link_target_not_allowed"] += 1
         if key in existing_by_key:
             duplicates.append([link["id"], existing_by_key[key]["id"]])
         else:
@@ -293,9 +424,12 @@ def build_plan(items):
     stale = []
     for key, link in existing_by_key.items():
         if key not in expected_keys:
-            stale.append({"id": link["id"], "source_id": link.get("source_id"),
-                          "target_id": link.get("target_id"),
-                          "relation": (link.get("data") or {}).get("relation")})
+            if is_curated(link):
+                stale.append({"id": link["id"], "source_id": link.get("source_id"),
+                              "target_id": link.get("target_id"),
+                              "relation": (link.get("data") or {}).get("relation")})
+            else:
+                foreign_links.append(link["id"])
 
     counts = Counter((item.get("namespace"), item.get("kind")) for item in items)
     versions = Counter((item.get("namespace"), item.get("kind")) for item in items if item.get("version", 1) > 1)
@@ -306,6 +440,9 @@ def build_plan(items):
         "versions_gt1": versions,
         "packages": package_count,
         "types": len(type_defs),
+        "link_types": sorted(link_type_defs),
+        "namespaces": sorted(namespace_defs),
+        "managed_namespaces": sorted(managed_namespaces),
         "expected": len(expected),
         "expected_by_relation": dict(Counter(op["data"]["relation"] for op in expected.values())),
         "existing_links": existing_count,
@@ -313,6 +450,7 @@ def build_plan(items):
         "covered": covered,
         "missing": missing,
         "stale": stale,
+        "foreign_links": len(foreign_links),
         "duplicates": duplicates,
         "conflicts": conflicts,
         "problems": problems,
@@ -325,7 +463,9 @@ def build_plan(items):
 
 def print_plan(plan, details=False):
     print(f"WorldStore curation plan at seq={plan.get('snapshot')}")
-    print(f"live records: {plan['live_records']}; packages: {plan['packages']}; types: {plan['types']}")
+    print(f"live records: {plan['live_records']}; packages: {plan['packages']}; types: {plan['types']}; "
+          f"link types: {len(plan['link_types'])} ({','.join(plan['link_types']) or 'none'}); "
+          f"namespaces: {len(plan['namespaces'])} ({','.join(plan['namespaces']) or 'none'})")
     print("records by namespace/kind:")
     for (ns, kind), count in sorted(plan["counts"].items()):
         extra = ""
@@ -335,7 +475,8 @@ def print_plan(plan, details=False):
     print(f"existing links: {plan['existing_links']} {plan['existing_by_relation']}")
     print(f"expected links: {plan['expected']} {plan['expected_by_relation']}")
     print(f"covered: {plan['covered']}; missing: {len(plan['missing'])}; "
-          f"stale: {len(plan['stale'])}; duplicates: {len(plan['duplicates'])}; "
+          f"stale: {len(plan['stale'])}; foreign links: {plan['foreign_links']}; "
+          f"duplicates: {len(plan['duplicates'])}; "
           f"conflicts: {len(plan['conflicts'])}; problems: {len(plan['problems'])}")
     if plan["warnings"]:
         print("warnings:", json.dumps(plan["warnings"], ensure_ascii=False, sort_keys=True))
@@ -344,11 +485,21 @@ def print_plan(plan, details=False):
     if plan["missing_required"]:
         print("missing required fields:", json.dumps(plan["missing_required"], ensure_ascii=False, sort_keys=True))
     if plan["problems"]:
-        print("problems (first 10):", json.dumps(plan["problems"][:10], ensure_ascii=False))
+        if details:
+            print("problems:", json.dumps(plan["problems"], ensure_ascii=False))
+        else:
+            codes = Counter(p[0] for p in plan["problems"])
+            print("problem codes:", json.dumps(dict(codes), ensure_ascii=False, sort_keys=True))
     if plan["conflicts"]:
-        print("conflicts (first 10):", json.dumps(plan["conflicts"][:10], ensure_ascii=False))
+        if details:
+            print("conflicts:", json.dumps(plan["conflicts"], ensure_ascii=False))
+        else:
+            print(f"conflicts: {len(plan['conflicts'])}")
     if plan["stale"]:
-        print("stale links (first 10):", json.dumps(plan["stale"][:10], ensure_ascii=False))
+        if details:
+            print("stale links:", json.dumps(plan["stale"], ensure_ascii=False))
+        else:
+            print(f"stale links: {len(plan['stale'])}")
     if details:
         for relation in RELATIONS:
             ids = [op["id"] for op in plan["missing"] if op["data"]["relation"] == relation]
@@ -363,7 +514,7 @@ def compact_problems(plan):
 
 
 def command_plan(args):
-    client = load_config(args)
+    client = plain_client(args)
     at = args.at if args.at is not None else snapshot(client)
     plan = build_plan(fetch_live(client, at))
     plan["snapshot"] = at
@@ -382,10 +533,14 @@ def batch_key(ops):
 
 
 def command_apply(args):
-    client = load_config(args)
+    client = plain_client(args)
     at = args.at if args.at is not None else snapshot(client)
     plan = build_plan(fetch_live(client, at))
     plan["snapshot"] = at
+    if compact_problems(plan):
+        print("Refusing to write: fix problems/conflicts/duplicates/stale in plan first.")
+        print_plan(plan, details=args.details)
+        return 1
     missing = plan["missing"]
     if not missing:
         print(f"Nothing to add at seq={at}. covered={plan['covered']} expected={plan['expected']}.")
@@ -412,7 +567,7 @@ def command_apply(args):
 
 
 def command_verify(args):
-    client = load_config(args)
+    client = plain_client(args)
     at = args.at if args.at is not None else snapshot(client)
     plan = build_plan(fetch_live(client, at))
     plan["snapshot"] = at
