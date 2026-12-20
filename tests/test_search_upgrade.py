@@ -12,7 +12,7 @@ def test_search_upgrade(empty_qa_db, monkeypatch):
 
     with db.connect(admin=True) as conn:
         database = conn.info.dbname
-        for name in ("01_core.sql", "02_auth.sql", "03_search.sql"):
+        for name in ("01_core.sql", "02_auth.sql", "03_search.sql", "06_erase.sql"):
             conn.execute((Path(db.__file__).parent / "sql" / name).read_text(encoding="utf-8-sig"),
                          prepare=False)
     monkeypatch.setenv("DATABASE_URL", make_conninfo(os.environ["DATABASE_URL"], dbname=database))

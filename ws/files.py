@@ -90,6 +90,36 @@ def staged(chunks: Iterable[bytes]):
         Path(temp.name).unlink(missing_ok=True)
 
 
+def remove_unreferenced(shas):
+    """Delete blobs whose erase commit succeeded and which no version references now."""
+    candidates = sorted({s for s in shas if isinstance(s, str) and re.fullmatch("[0-9a-f]{64}", s)})
+    if not candidates:
+        return []
+    from ws import db
+    removed = []
+    with db.connect() as conn:
+        # Serializes with commits: ws_clock is locked while a new version is appended.
+        conn.execute("SELECT seq FROM ws_clock FOR UPDATE")
+        rows = conn.execute("SELECT unnest(ws_file_orphans(%s::text[])) AS sha",
+                            (candidates,)).fetchall()
+        for row in rows:
+            sha = row["sha"]
+            path = path_for(sha)
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            else:
+                removed.append(sha)
+                if os.name == "posix":
+                    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+    return removed
+
+
 def download(sha256: str):
     from ws import monitor
     path = path_for(sha256)

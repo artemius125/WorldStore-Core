@@ -54,6 +54,8 @@ def pytest_configure(config):
             GRANT SELECT, INSERT ON ws_versions, ws_commits, ws_requests TO {r};
             GRANT SELECT ON ws_records TO {r};
             GRANT EXECUTE ON FUNCTION ws_erase_source(text) TO {r};
+            GRANT EXECUTE ON FUNCTION ws_erase_record(text,text,bigint) TO {r};
+            GRANT EXECUTE ON FUNCTION ws_file_orphans(text[]) TO {r};
             GRANT SELECT, UPDATE ON ws_clock TO {r};
             GRANT SELECT, INSERT, UPDATE ON ws_tokens TO {r};
             GRANT EXECUTE ON FUNCTION public.ws_text_candidates(text,text) TO {r};

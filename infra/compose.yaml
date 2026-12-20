@@ -2,6 +2,9 @@ services:
   db:
     image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
     environment:
       POSTGRES_DB: ws
       POSTGRES_PASSWORD: ${WS_ADMIN_PASSWORD:?}
@@ -21,6 +24,9 @@ services:
       target: ${WS_TARGET:-runtime}
     init: true
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
     user: "${WS_UID:?}:${WS_GID:?}"
     read_only: true
     tmpfs: ["/tmp:mode=1777,size=256m"]
@@ -43,7 +49,7 @@ services:
     ports:
       - "${WORLDSTORE_BIND:-127.0.0.1}:${WS_PORT:-18743}:8743"
     healthcheck:
-      test: ["CMD","python","-c","import ssl,urllib.request as u; u.urlopen('https://127.0.0.1:8743/health',context=ssl.create_default_context(cafile='/private/server.crt'),timeout=4).read()"]
+      test: ["CMD","python","-c","import os,ssl,urllib.request as u; u.urlopen('https://127.0.0.1:8743/health',context=ssl.create_default_context(cafile='/private/ca.crt' if os.path.exists('/private/ca.crt') else '/private/server.crt'),timeout=4).read()"]
       start_period: 30s
       interval: 30s
       timeout: 6s

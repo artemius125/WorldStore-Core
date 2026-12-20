@@ -115,6 +115,19 @@ class WatchdogTest(unittest.TestCase):
         self.command.assert_not_called()
 
 
+class CertTest(unittest.TestCase):
+    def test_ca_file_prefers_private_ca(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            private = root / "private"
+            private.mkdir()
+            args = SimpleNamespace(state=root)
+            (private / "server.crt").write_text("leaf")
+            self.assertEqual(w.ca_file(args), private / "server.crt")
+            (private / "ca.crt").write_text("ca")
+            self.assertEqual(w.ca_file(args), private / "ca.crt")
+
+
 class DiskTest(unittest.TestCase):
     @patch.object(w.shutil, "disk_usage")
     def test_levels(self, usage):

@@ -70,11 +70,17 @@ def db_ready(args):
         return False
 
 
+def ca_file(args):
+    private = args.state / "private"
+    ca = private / "ca.crt"
+    return ca if ca.is_file() else private / "server.crt"
+
+
 def certificate(args, now):
     crt = args.state / "private/server.crt"
     try:
         command("openssl", "verify", "-purpose", "sslserver", "-verify_ip", args.host,
-                "-CAfile", crt, crt)
+                "-CAfile", ca_file(args), crt)
         expiry = command("openssl", "x509", "-in", crt, "-noout", "-enddate")
         return int((ssl.cert_time_to_seconds(expiry.split("=")[-1]) - now) // DAY)
     except ERRORS:
@@ -83,7 +89,7 @@ def certificate(args, now):
 
 def probe(args):
     try:
-        context = ssl.create_default_context(cafile=args.state / "private/server.crt")
+        context = ssl.create_default_context(cafile=ca_file(args))
         conn = http.client.HTTPSConnection(args.host, args.port, timeout=5, context=context)
         try:
             conn.request("GET", "/health")

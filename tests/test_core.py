@@ -21,16 +21,22 @@ def op(id, **fields):
 def db():
     if not DSN:
         pytest.skip("set WS_CORE_TEST_DSN for isolated PostgreSQL tests")
-    schema = (Path(__file__).parents[1] / "ws/sql/01_core.sql").read_text(encoding="utf-8-sig")
+    sql = Path(__file__).parents[1] / "ws/sql"
+    schema = (sql / "01_core.sql").read_text(encoding="utf-8-sig")
+    erase = (sql / "06_erase.sql").read_text(encoding="utf-8-sig")
     with psycopg.connect(DSN, row_factory=dict_row) as c:
         c.execute(schema)
         c.execute(schema)
+        c.execute(erase)
+        c.execute(erase)
         c.commit()
         role = "core_" + uuid4().hex
         c.execute(f"CREATE ROLE {role}")
         c.execute(f"GRANT SELECT, INSERT ON ws_commits,ws_versions,ws_requests TO {role}")
         c.execute(f"GRANT SELECT ON ws_records TO {role}")
         c.execute(f"GRANT SELECT, UPDATE ON ws_clock TO {role}")
+        c.execute(f"GRANT EXECUTE ON FUNCTION ws_erase_record(text,text,bigint) TO {role}")
+        c.execute(f"GRANT EXECUTE ON FUNCTION ws_file_orphans(text[]) TO {role}")
         c.execute(f"SET LOCAL ROLE {role}")
         try:
             yield c
@@ -51,13 +57,23 @@ def test_batch(db):
     assert core.read(db, owner, "z") is None
     assert core.snapshot(db, owner) == first + 1
     core.commit(db, owner, [op("x", op="delete", expected=1, provenance={"why": "test"})])
-    assert core.read(db, owner, "x", at=first + 1)["data"] == [{"x": None}]
-    assert core.read(db, owner, "x")["deleted"]
+    assert core.read(db, owner, "x", at=first + 1) is None
+    tombstone = core.read(db, owner, "x")
+    assert tombstone["deleted"] and tombstone["body"] is None and tombstone["title"] is None
+    assert tombstone["data"] == {} and tombstone["provenance"] == {}
+    assert tombstone["version"] == 2 and tombstone["kind"] == "record"
     assert [r["id"] for r in core.search(db, owner)] == ["y"]
-    assert core.history(db, owner, "x", after=first + 1)[0]["provenance"]["why"] == "test"
+    history = core.history(db, owner, "x")
+    assert [r["version"] for r in history] == [2] and history[0]["deleted"]
+    assert db.execute("SELECT version,deleted FROM ws_versions WHERE id='x'").fetchall() == [
+        {"version": 2, "deleted": True}]
     page = core.sync(db, owner, after=first, limit=1)
-    assert page["seq"] == first + 1 and len(page["items"]) == 2
-    assert core.sync(db, owner, after=page["seq"])["items"][0]["deleted"]
+    assert page["seq"] == first + 1 and [r["id"] for r in page["items"]] == ["y"]
+    tail = core.sync(db, owner, after=page["seq"])
+    assert [r["id"] for r in tail["items"]] == ["x"] and tail["items"][0]["deleted"]
+    assert tail["items"][0]["title"] is None and tail["items"][0]["data"] == {}
+    with pytest.raises(core.CoreError, match="missing"):
+        core.commit(db, owner, [op("x", expected=2, title="resurrected")])
 
 
 def test_permissions(db):

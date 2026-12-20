@@ -180,7 +180,7 @@ def sync(conn, actor, *, after=0, limit=100, namespace=None, at=None):
     return {"seq": args[1], "items": items}
 
 
-def _append(conn, op, seq):
+def _append(conn, op, seq, removed=None):
     rid, ns = op["id"], op["namespace"]
     old = conn.execute(f"""SELECT version,kind,deleted,source_id,target_id FROM ws_records v
                            WHERE id=%s AND namespace=%s AND {_VISIBLE}""", (rid, ns)).fetchone()
@@ -189,6 +189,21 @@ def _append(conn, op, seq):
     delete = op.get("op") == "delete"
     if delete:
         _require(old and not old["deleted"], "missing", 404)
+    elif ns not in ("legacy", "journal"):
+        _require(not old or not old["deleted"], "missing", 404)
+    if delete and ns not in ("legacy", "journal"):
+        # Tombstone keeps only the fact: id, namespace, kind, seq/actor, version, deleted.
+        conn.execute("""INSERT INTO ws_versions
+            (id,namespace,version,seq,deleted,kind,title,body,source_id,target_id,sha256,
+             event_at,valid_from,valid_to,data,metadata,external_ids,provenance)
+            VALUES (%s,%s,%s,%s,true,%s,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+                    '{}','{}','{}','{}')""",
+            (rid, ns, version + 1, seq, old["kind"]))
+        orphans = conn.execute("SELECT ws_erase_record(%s::text,%s::text,%s::bigint) AS shas",
+                               (rid, ns, seq)).fetchone()["shas"]
+        if removed is not None and orphans:
+            removed.extend(orphans)
+        return {"id": rid, "version": version + 1}
     fields = old if delete else op
     conn.execute("""INSERT INTO ws_versions
         (id,namespace,version,seq,deleted,kind,title,body,source_id,target_id,sha256,
@@ -200,7 +215,7 @@ def _append(conn, op, seq):
     return {"id": rid, "version": version + 1}
 
 
-def commit(conn, actor, ops, *, key=None, trusted_files=False):
+def commit(conn, actor, ops, *, key=None, trusted_files=False, removed_blobs=None):
     _require(isinstance(ops, list) and 1 <= len(ops) <= 1000)
     if key is not None:
         _name(key)
@@ -236,7 +251,7 @@ def commit(conn, actor, ops, *, key=None, trusted_files=False):
                     _require(len(rows) == len(batch), "forbidden", 403)
                     return {"seq": prior["seq"], "items": [versions[o["id"]] for o in batch]}
             conn.execute("INSERT INTO ws_commits(seq,actor) VALUES(%s,%s)", (seq, actor.id))
-            items = [_append(conn, op, seq) for op in batch]
+            items = [_append(conn, op, seq, removed_blobs) for op in batch]
             if key is not None:
                 conn.execute("INSERT INTO ws_requests(actor,request_key,digest,seq) VALUES(%s,%s,%s,%s)",
                              (actor.id, key, digest, seq))

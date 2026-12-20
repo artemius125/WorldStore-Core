@@ -10,6 +10,9 @@
 .pypirc
 secrets/
 .secrets/
+docs/ops-private.md
+docs/ops-private.local.md
+docs/ops-private/
 credentials/
 credentials.*
 secrets.*

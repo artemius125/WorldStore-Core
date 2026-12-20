@@ -28,15 +28,12 @@ def test_intent_history_snapshot_and_resume(qa_http):
     revision = dict(idea, expected=1, body="Сохранить текст и схему",
                     provenance={"source": "source", "version": 1})
     second = commit(c, revision)
-    commit(c, dict(namespace="ideas", id="draft", op="delete", expected=2))
     old = ok(c.get("/v3/records/draft", params={"at": first["seq"]}))
     assert old["body"] == idea["body"]
     history = ok(c.get("/v3/history/draft"))["items"]
-    assert [r["version"] for r in history] == [1, 2, 3]
+    assert [r["version"] for r in history] == [1, 2]
     assert history[1]["provenance"] == revision["provenance"]
     assert history[1]["body"] == revision["body"]
-    assert history[2]["deleted"]
-    assert [r["id"] for r in ok(c.get("/v3/records?namespace=ideas"))["items"]] == ["source"]
 
     # A commit spans two records. Save the returned cursor, then resume at the same cutoff.
     params = dict(after=start, at=second["seq"], limit=1)
@@ -47,8 +44,20 @@ def test_intent_history_snapshot_and_resume(qa_http):
     next_page = ok(c.get("/v3/sync", params=params))
     assert next_page["items"] == [history[1]]
     assert next_page["seq"] == second["seq"]
+
+    # Real delete erases all old versions but keeps one tombstone fact.
+    deleted = commit(c, dict(namespace="ideas", id="draft", op="delete", expected=2))
+    assert c.get("/v3/records/draft", params={"at": first["seq"]}).status_code == 404
+    tombstone = ok(c.get("/v3/history/draft"))["items"]
+    assert [r["version"] for r in tombstone] == [3]
+    assert tombstone[0]["deleted"] and tombstone[0]["kind"] == "intent"
+    assert tombstone[0]["body"] is None and tombstone[0]["title"] is None
+    assert tombstone[0]["data"] == {} and tombstone[0]["provenance"] == {}
+    assert tombstone[0]["actor"] == "owner" and tombstone[0]["seq"] == deleted["seq"]
+    assert ok(c.get("/v3/records/draft"))["deleted"] is True
+    assert [r["id"] for r in ok(c.get("/v3/records?namespace=ideas"))["items"]] == ["source"]
     tail = ok(c.get("/v3/sync", params={"after": next_page["seq"]}))
-    assert tail["items"] == [history[2]]
+    assert tail["items"] == tombstone
     assert ok(c.get("/v3/sync", params={"after": tail["seq"]}))["items"] == []
 
 

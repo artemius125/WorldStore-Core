@@ -95,9 +95,13 @@ def commit(batch: Batch, user=Depends(principal)):
         raise HTTPException(403, "reserved_write")
     for op in batch.ops:
         op.setdefault("expected", 0)
+    removed = []
     with db.transaction(user) as conn:
         tables.validate_commit(conn, user["actor"], batch.ops)
-        return core.commit(conn, user["actor"], batch.ops, key=batch.key)
+        result = core.commit(conn, user["actor"], batch.ops, key=batch.key,
+                             removed_blobs=removed)
+    files.remove_unreferenced(removed)
+    return result
 
 
 @app.get("/v3/records/{id:path}")

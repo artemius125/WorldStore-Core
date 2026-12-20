@@ -25,11 +25,12 @@ def export_intervals(path, rows):
         require(db.execute("PRAGMA integrity_check").fetchone()[0] == "ok")
     with closing(sqlite3.connect(path)) as db:
         require(sorted(db.execute("SELECT * FROM intervals")) == sorted(rows))
-    fd = os.open(Path(path).parent, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    if os.name == "posix":
+        fd = os.open(Path(path).parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def migrate(conn, path, expected=None):
