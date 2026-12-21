@@ -1,6 +1,6 @@
 # WorldStore Backup для Windows
 
-Приложение для ручного резервного копирования WorldStore 3 на ПК по локальной сети. Запуск — ярлык **WorldStore Backup** на рабочем столе (или `WorldStoreBackup.exe` в `%LOCALAPPDATA%\WorldStore-Backup`).
+Приложение для ручного резервного копирования WorldStore 3 на ПК по локальной сети. Плановые инкрементальные копии делает `restic` на сервере ([operations.md](../../docs/operations.md#резервирование)); это приложение по-прежнему создаёт полный зашифрованный архив по кнопке. Запуск — ярлык **WorldStore Backup** на рабочем столе (или `WorldStoreBackup.exe` в `%LOCALAPPDATA%\WorldStore-Backup`).
 
 ## Настройка подключения
 

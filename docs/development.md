@@ -18,6 +18,7 @@
 | Время, таблицы, поиск | `ws/timeline.py`, `ws/tables.py`, `ws/search.py` | `tests/test_timeline.py`, `tests/test_tables.py`, `tests/performance.py` |
 | Права, запись, файлы, удаление | `ws/main.py`, `ws/auth.py`, `ws/core.py`, `ws/files.py`, `ws/sql/` | `tests/test_core.py`, `tests/test_api.py`, `tests/test_acceptance.py`, `tests/test_file_integrity.py` |
 | v1, импорт, журнал | `ws/legacy*.py`, `ws/migrate.py`, `ws/journal.py`, `ws/handoff.py` | `tests/test_legacy.py`, `tests/test_migrate.py`, `tests/test_journal.py`, `tests/test_bridge_compat.py` |
+| Резервные копии | `infra/restic_backup.py` | `tests/test_backup_restic.py`, `bash -n infra/*.sh` |
 
 ## Что нельзя потерять
 

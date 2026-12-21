@@ -20,7 +20,7 @@ curl -fsS --cacert "$HOME/ws-qa/state/private/server.crt" https://127.0.0.1:1874
 
 ## Команды `ws.sh`
 
-`build`, `init`, `up`, `stop` (только API), `status`, `audit`, `test`, `migrate DIR`, `verify DIR`, `backup KEY DEST`. Env-файл должен быть абсолютным путём, `600`, принадлежать вам. Для `backup` нужен независимый ключ ≥32 байт (`600`) и новый путь архива; архив шифруется AES-256 и включает `db.dump`, `data/`, `private/` и env.
+`build`, `init`, `up`, `stop` (только API), `status`, `audit`, `test`, `migrate DIR`, `verify DIR`, `backup KEY DEST`. Env-файл должен быть абсолютным путём, `600`, принадлежать вам. Для `backup` нужен независимый ключ ≥32 байт (`600`) и новый путь архива; архив шифруется AES-256 и включает `db.dump`, `data/`, `private/` и env. Это прежний полный ручной архив; плановые копии делает `infra/restic_backup.py` (см. ниже).
 
 ## Репетиция переноса v1
 
@@ -38,4 +38,17 @@ bash infra/ws.sh "$envfile" up
 
 ## Копии и восстановление
 
-Храните ключ отдельно от архива; для финальной копии остановите запись и завершите загрузки. Архив v1 создаёт `infra/backup-v1.sh`, проверка — `verify-v1.sh`. Для v3: `ws.sh backup`, восстановление в новый проект — `infra/rollback.sh` (см. [operations.md](../docs/operations.md#восстановление-в-изоляции)). Не используйте `docker compose down -v` и не запускайте два экземпляра на одном `pgdata`.
+Храните ключ отдельно от архива; для финальной копии остановите запись и завершите загрузки.
+
+Для WorldStore 3 основной способ — `infra/restic_backup.py` (нужен установленный `restic`):
+
+```bash
+python3 -B infra/restic_backup.py init "$envfile" "$repo" "$key"
+python3 -B infra/restic_backup.py backup "$envfile" "$repo" "$key"
+python3 -B infra/restic_backup.py check "$envfile" "$repo" "$key" --read-data
+python3 -B infra/restic_backup.py restore "$repo" "$key" latest "$new_state" "ws-restore-..." 28743
+```
+
+Снимок включает `db.dump`, `state.env`, `data/` и `private/`, шифруется restic и хранится по правилу 7 дневных + 2 недельных. На время снятия снимка API кратко останавливается. `repo` может быть локальным абсолютным путём или SFTP-адресом; ключ — файл `600` не менее 32 байт.
+
+Прежний полный архив v3 создаёт `ws.sh backup`, восстановление — `infra/rollback.sh` (см. [operations.md](../docs/operations.md#восстановление-в-изоляции)). Архив v1 создаёт `infra/backup-v1.sh`, проверка — `verify-v1.sh`. Не используйте `docker compose down -v` и не запускайте два экземпляра на одном `pgdata`.

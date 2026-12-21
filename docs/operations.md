@@ -54,7 +54,31 @@ df -h; df -i
 
 ## Резервирование
 
-Архив содержит `pg_dump`, `data/`, `private/` и env, шифруется AES-256 ключом `keyfile` (≥32 байт, `600`, хранить отдельно от архивов). Ручной запуск:
+Основной способ — инкрементальные зашифрованные снимки `restic` через `infra/restic_backup.py`. В снимок входят дамп PostgreSQL, `data/`, `private/` и env; API на время снятия снимка кратко останавливается и затем запускается снова. Файлы в `data/files` уже неизменяемые и адресуются по SHA-256, поэтому restic один раз сохраняет большие файлы, а затем добавляет только новые. При неизменных файлах дневной снимок занимает порядка 0,5 МБ. Политика хранения — 7 дневных и 2 недельных снимка.
+
+На хосте должен быть установлен `restic` (в Debian: `apt install restic`) и защищённый ключ-пароль (абсолютный путь, права `600`, не менее 32 байт; копию ключа храните вне сервера). В примере используется `$HOME/worldstore/backup.key`; можно указать и отдельный `restic.key`. Для временной схемы репозиторий можно держать на том же сервере, но вне `state`, например в `$HOME/backups/restic`. Позже этот же репозиторий можно использовать по SFTP с основного сервера без переноса данных.
+
+```bash
+envfile="$HOME/worldstore/live.env"
+key="$HOME/worldstore/backup.key"
+repo="$HOME/backups/restic"
+cd "$HOME/worldstore/src"
+
+python3 -B infra/restic_backup.py init "$envfile" "$repo" "$key"
+python3 -B infra/restic_backup.py backup "$envfile" "$repo" "$key"
+python3 -B infra/restic_backup.py snapshots "$envfile" "$repo" "$key"
+python3 -B infra/restic_backup.py check "$envfile" "$repo" "$key"
+```
+
+Для расписания подходит cron:
+
+```cron
+17 3 * * * umask 077; python3 -B "$HOME/worldstore/src/infra/restic_backup.py" backup "$HOME/worldstore/live.env" "$HOME/backups/restic" "$HOME/worldstore/backup.key" >> "$HOME/worldstore/restic-backup.log" 2>&1
+```
+
+Раз в месяц полезно запускать полную проверку чтения всех данных: `check ... --read-data`. При переходе на удалённый сервер достаточно заменить `repo` на SFTP-адрес вида `sftp:user@backup-host:/home/user/backups/restic`; ключ и существующие снимки остаются прежними.
+
+Прежний самодостаточный архив (`pg_dump`, `data/`, `private/` и env в `.tar.gz.gpg`) сохранён для ручной выгрузки и приложения Windows. Его ручной запуск:
 
 ```bash
 archive="$backup_dir/ws-$(date -u +%Y%m%dT%H%M%SZ).tar.gz.gpg"
@@ -66,17 +90,29 @@ test -s "$archive"; sha256sum "$archive"
 
 ## Восстановление в изоляции
 
-Восстанавливайте только на отдельном проекте/порту, не подключая живых клиентов:
+Восстанавливайте только на отдельном проекте/порту, не подключая живых клиентов.
+
+Для снимка restic:
+
+```bash
+trial="ws-restore-$(date -u +%Y%m%d%H%M%S)"
+state="$restore_dir/$trial"
+python3 -B infra/restic_backup.py restore "$repo" "$key" latest "$state" "$trial" 28743
+bash infra/ws.sh "$state/restore.env" status
+curl -fsS --ssl-no-revoke --cacert "$state/private/server.crt" https://127.0.0.1:28743/health
+```
+
+`restic_backup.py restore` восстанавливает снимок во временный каталог, поднимает отдельную БД, восстанавливает дамп одной транзакцией, сверяет вложения с историей (`verify_files`) и запускает API на loopback. Ожидается `verified_files == files`.
+
+Для прежнего архива `.tar.gz.gpg` используйте:
 
 ```bash
 trial="ws-restore-$(date -u +%Y%m%d%H%M%S)"
 state="$restore_dir/$trial"
 bash infra/rollback.sh "$archive" "$keyfile" "$state" "$trial" 28743
-bash infra/ws.sh "$state/restore.env" status
-curl -fsS --ssl-no-revoke --cacert "$state/private/server.crt" https://127.0.0.1:28743/health
 ```
 
-`rollback.sh` проверяет SHA-256 архива и распакованных файлов, поднимает отдельную БД, восстанавливает дамп одной транзакцией, сверяет вложения с историей (`verify_files`) и запускает API на loopback. Ожидается `verified_files == files`. Дополнительно сверьте число версий/записей/файлов и ключей в восстановленной БД, откройте старую версию записи и вложение, проверьте ограниченный доступ. После проверки остановите пробный проект (`docker compose ... down`), удалите/защитите временные каталоги.
+`rollback.sh` дополнительно проверяет SHA-256 архива и распакованных файлов. В обоих случаях сверьте число версий/записей/файлов и ключей в восстановленной БД, откройте старую версию записи и вложение, проверьте ограниченный доступ. После проверки остановите пробный проект (`docker compose ... down`), удалите/защитите временные каталоги.
 
 ## Обновление и откат
 
