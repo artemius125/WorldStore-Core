@@ -11,6 +11,7 @@ bash infra/ws.sh "$envfile" status
 docker compose -p "$project" --env-file "$envfile" -f infra/compose.yaml ps -a
 curl -fsS --max-time 10 --ssl-no-revoke --cacert "$ca" "$origin/health"
 docker compose -p "$project" --env-file "$envfile" -f infra/compose.yaml logs --no-color --since 15m --tail 100 api db
+(cd src && sha256sum --quiet -c ../release.sha)
 df -h; df -i
 ```
 
@@ -119,7 +120,16 @@ bash infra/rollback.sh "$archive" "$keyfile" "$state" "$trial" 28743
 1. Зафиксируйте ревизию, образы, конфигурацию, длительность простоя и критерий отмены.
 2. Проверьте сборку и обновление на одноразовом PostgreSQL/стенде; для смены мажорной версии PostgreSQL нужен отдельный план переноса.
 3. Остановите запись, сделайте и проверьте финальную резервную копию, сохраните прежние образы (`docker tag ...`) и исходники.
-4. Из корня новой версии: `bash infra/ws.sh "$envfile" build && bash infra/ws.sh "$envfile" up && bash infra/ws.sh "$envfile" status`, затем `/health`.
-5. Проверьте чтение/запись, историю, вложение, ограниченный ключ, панель и клиентское устройство. При отказе верните прежний образ/код, а при изменении схемы — восстановите копию в изоляции; не запускайте два экземпляра на одном `pgdata`.
+4. После обновления файлов в `src/` на сервере пересоздайте манифест `release.sha` по фактическому содержимому и проверьте его — без этого проверка исходников будет сравнивать новые файлы со старыми хешами:
+
+```bash
+cd "$HOME/worldstore/src"
+find . -type f ! -path '*/__pycache__/*' -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum > ../release.sha.tmp
+chmod 600 ../release.sha.tmp && mv ../release.sha.tmp ../release.sha
+sha256sum --quiet -c ../release.sha
+```
+
+5. Из корня новой версии: `bash infra/ws.sh "$envfile" build && bash infra/ws.sh "$envfile" up && bash infra/ws.sh "$envfile" status`, затем `/health`.
+6. Проверьте чтение/запись, историю, вложение, ограниченный ключ, панель и клиентское устройство. При отказе верните прежний образ/код, а при изменении схемы — восстановите копию в изоляции; не запускайте два экземпляра на одном `pgdata`.
 
 Отчёт владельцу: время, версии до/после, простой, что проверено, дата последней проверенной копии и оставшиеся риски. Без секретов и личных данных.
